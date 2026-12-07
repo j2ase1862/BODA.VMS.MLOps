@@ -47,6 +47,12 @@ public sealed class TaskInference(IArtifactStorage storage)
         using var memory = new MemoryStream();
         await stream.CopyToAsync(memory, ct);
         memory.Position = 0;
+        return DecodeRgba(memory);
+    }
+
+    /// <summary>검출 추론(<see cref="DetectionInference"/>)도 같은 디코딩을 쓴다</summary>
+    public static SKBitmap DecodeRgba(Stream memory)
+    {
         // 알파를 미리 곱하지 않은 RGBA 로 바로 푼다 — OpenCV 는 알파를 버리고 색 값을 그대로 쓴다
         using var codec = SKCodec.Create(memory)
             ?? throw new ImageProcessor.UnsupportedImageException("이미지를 디코딩하지 못했습니다.");
@@ -115,19 +121,30 @@ public sealed class TaskInference(IArtifactStorage storage)
     private static readonly float[] Std = [0.229f, 0.224f, 0.225f];
 
     /// <summary>늘려 맞춘 리사이즈(OpenCV INTER_LINEAR) → RGB → (값/255 − 평균)/표준편차, [1,3,H,W]</summary>
-    public static DenseTensor<float> ImageNetTensor(SKBitmap rgba, int width, int height)
+    public static DenseTensor<float> ImageNetTensor(SKBitmap rgba, int width, int height) =>
+        Tensor(ResizeLinear(rgba.GetPixelSpan(), rgba.RowBytes, rgba.Width, rgba.Height, width, height), width, height, Mean, Std);
+
+    private static readonly float[] NoMean = [0f, 0f, 0f];
+    private static readonly float[] NoStd = [1f, 1f, 1f];
+
+    /// <summary>RGB 바이트 → [1,3,H,W] 값/255 (VMS <c>PreprocessImageSimple</c> — 검출 모델)</summary>
+    public static DenseTensor<float> UnitTensor(byte[] rgb, int width, int height) => Tensor(rgb, width, height, NoMean, NoStd);
+
+    /// <summary>
+    /// RGB 바이트(행 우선) → [1,3,H,W]. VMS <c>OnnxModelBase.PreprocessImage</c> 와 같은 셈 순서 —
+    /// 값 · 1/(255·표준편차) − 평균/표준편차 (float 반올림까지 같게. 값/255 와는 마지막 자리가 다를 수 있다).
+    /// </summary>
+    public static DenseTensor<float> Tensor(byte[] rgb, int width, int height, float[] mean, float[] std)
     {
-        var resized = ResizeLinear(rgba.GetPixelSpan(), rgba.RowBytes, rgba.Width, rgba.Height, width, height);
         var tensor = new DenseTensor<float>([1, 3, height, width]);
         var buffer = tensor.Buffer.Span;
         int plane = width * height;
-        // VMS 와 같은 셈 순서 — 값 · 1/(255·표준편차) − 평균/표준편차 (float 반올림까지 같게)
         Span<float> scale = stackalloc float[3];
         Span<float> offset = stackalloc float[3];
-        for (int c = 0; c < 3; c++) { scale[c] = 1f / (255f * Std[c]); offset[c] = Mean[c] / Std[c]; }
+        for (int c = 0; c < 3; c++) { scale[c] = 1f / (255f * std[c]); offset[c] = mean[c] / std[c]; }
         for (int i = 0; i < plane; i++)
             for (int c = 0; c < 3; c++)
-                buffer[c * plane + i] = resized[i * 3 + c] * scale[c] - offset[c];
+                buffer[c * plane + i] = rgb[i * 3 + c] * scale[c] - offset[c];
         return tensor;
     }
 
