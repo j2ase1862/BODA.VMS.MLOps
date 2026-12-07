@@ -59,8 +59,12 @@ builder.Services.ConfigureHttpJsonOptions(o =>
 });
 
 // SQLite (WAL) + EF Core
-builder.Services.AddDbContext<MlopsDbContext>(o =>
-    o.UseSqlite(builder.Configuration.GetConnectionString("DefaultConnection") ?? "Data Source=mlops.db"));
+// 절전 복귀 뒤 파일 핸들이 무효가 되면 풀을 비우고 한 번 다시 돈다 (SqliteIoRecovery)
+builder.Services.AddSingleton<SqliteIoRecovery>();
+builder.Services.AddDbContext<MlopsDbContext>((sp, o) => o
+    .UseSqlite(builder.Configuration.GetConnectionString("DefaultConnection") ?? "Data Source=mlops.db",
+        sqlite => sqlite.ExecutionStrategy(d => new SqliteIoRetryStrategy(d)))
+    .AddInterceptors(sp.GetRequiredService<SqliteIoRecovery>()));
 
 // 스토리지·서비스
 builder.Services.AddSingleton<IArtifactStorage>(sp =>
