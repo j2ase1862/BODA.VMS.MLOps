@@ -3,7 +3,9 @@
 @inject MlopsApi Api
 
 @* 모델 돌려 보기 (개발 문서 §5.5 3번) — 승격하는 사람이 지표 숫자만 보고 누르지 않게, 사진 위에 결과를 겹쳐 본다.
-   WPF 도구의 추론 미리보기를 옮긴 것. 서버는 신뢰도 바닥값까지 담아 보내고, 문턱·NMS 는 여기서 바로 건다. *@
+   WPF 도구의 추론 미리보기를 옮긴 것. 서버는 결과를 바닥값까지 담아 보내고, 문턱 · 판정은 여기서 바로 건다.
+   작업마다 보이는 것: 검출 = 상자, 인스턴스 분할 = 상자 + 마스크, 분류 = 1위 클래스 · 합격 여부, 이상탐지 = 점수 · 히트맵 · 정상 여부.
+   판정 규칙은 라인 검사 도구(VMS)와 같다 — DetectionOverlay · TryOverlay. *@
 
 <PageTitle>돌려 보기 · MLOps</PageTitle>
 
@@ -24,7 +26,7 @@ else
     <div class="mb-3">
         <MudText Typo="Typo.h5" HtmlTag="h1">@_model.Name · v@(_version.Number) 돌려 보기</MudText>
         <MudText Typo="Typo.body2" Class="mud-text-secondary">
-            @Display.FormatText(_version.Format) · 입력 @(_version.InputSize?.ToString() ?? "640") · 클래스 [@string.Join(", ", _version.Classes)]
+            @Display.TaskTypeText(_model.TaskType) · @Display.FormatText(_version.Format) · 입력 @(_version.InputSize?.ToString() ?? "모델이 정함") · 클래스 [@string.Join(", ", _version.Classes)]
             <MudChip T="string" Size="Size.Small" Color="@Display.StageColor(_version.Stage)">@Display.StageText(_version.Stage)</MudChip>
         </MudText>
     </div>
@@ -50,24 +52,73 @@ else
                         @(_result is null ? "돌려 보기" : "다른 사진으로")
                     </MudButton>
                 </div>
+                @if (_datasets.Count == 0)
+                {
+                    <MudText Typo="Typo.caption" Color="Color.Warning" Class="mt-2 d-block">
+                        @Display.TaskTypeText(_model.TaskType) 데이터셋이 없습니다. [데이터셋] 에서 만들고 사진을 넣은 뒤 돌려 보세요.
+                    </MudText>
+                }
                 <MudText Typo="Typo.caption" Class="mud-text-secondary mt-2 d-block">
                     학습에 쓴 사진에서는 잘 맞는 것이 당연합니다. 검증 사진이나 최근 라인 사진으로 보세요.
                     서버 CPU 로 돌므로 한 번에 24장까지입니다.
+                    @if (_model.TaskType is TaskType.Classification or TaskType.Anomaly)
+                    {
+                        <span>라인 검사 도구에 ROI 를 걸었다면 그 영역만 잘라 둔 사진으로 보세요 — 도구는 ROI 안만 모델에 넣습니다.</span>
+                    }
                 </MudText>
             </MudPaper>
         </MudItem>
         <MudItem xs="12" md="5">
             <MudPaper Class="pa-4" Elevation="1" Style="height:100%">
                 <MudText Typo="Typo.subtitle1" Class="mb-1">문턱</MudText>
-                <MudSlider T="double" @bind-Value="_confidence" Min="0.05" Max="0.95" Step="0.05" Color="Color.Info">
-                    신뢰도 @_confidence.ToString("0.00") 이상
-                </MudSlider>
-                <MudSlider T="double" @bind-Value="_iou" Min="0.1" Max="@IouMax" Step="0.05" Color="Color.Info" Class="mt-2">
-                    겹침(IoU) @_iou.ToString("0.00") 넘으면 같은 물체로 보고 하나만
-                </MudSlider>
-                <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mt-1">
-                    라인 검사 도구에 넣을 값으로 맞춰 보세요. 겹침은 런타임처럼 클래스마다 따로 거릅니다.
-                </MudText>
+                @switch (_model.TaskType)
+                {
+                    case TaskType.Classification:
+                        <MudSlider T="double" @bind-Value="_confidence" Min="0.05" Max="0.99" Step="0.01" Color="Color.Info">
+                            신뢰도 @_confidence.ToString("0.00") 이상이어야 합격
+                        </MudSlider>
+                        <MudSelect T="string" Label="양품 클래스" MultiSelection="true" Dense="true" Class="mt-2"
+                                   SelectedValues="_okClasses" SelectedValuesChanged="@(v => _okClasses = v.ToHashSet(StringComparer.OrdinalIgnoreCase))"
+                                   MultiSelectionTextFunc="@(v => v.Count == 0 ? "고르지 않음 — 신뢰도만 봅니다" : string.Join(", ", v))">
+                            @foreach (var c in _version.Classes)
+                            {
+                                <MudSelectItem T="string" Value="@c">@c</MudSelectItem>
+                            }
+                        </MudSelect>
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mt-1">
+                            라인 검사 도구(Classify)의 Confidence Threshold · OK Classes 와 같습니다. 1위가 양품 클래스이고 신뢰도를 넘어야 합격입니다.
+                        </MudText>
+                        break;
+                    case TaskType.Anomaly:
+                        <MudSlider T="double" @bind-Value="_threshold" Min="0.05" Max="1.5" Step="0.01" Color="Color.Info">
+                            이상 점수 @_threshold.ToString("0.00") 이상이면 이상
+                        </MudSlider>
+                        <MudSwitch T="bool" @bind-Value="_heatmap" Color="Color.Info" Class="mt-1">히트맵 겹쳐 보기</MudSwitch>
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mt-1">
+                            라인 검사 도구(Anomaly)의 Anomaly Threshold 와 같습니다. 학습한 모델은 문턱이 0.5 가 되도록 점수를 맞춰 내보냅니다 —
+                            정상 사진으로 [Calibrate] 한 값이 있다면 그 값으로 보세요.
+                        </MudText>
+                        break;
+                    case TaskType.Segmentation:
+                        <MudSlider T="double" @bind-Value="_confidence" Min="0.05" Max="0.95" Step="0.05" Color="Color.Info">
+                            신뢰도 @_confidence.ToString("0.00") 이상
+                        </MudSlider>
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mt-1">
+                            라인 검사 도구(RF-DETR Seg)의 Confidence Threshold 와 같습니다. 이 모델은 겹친 것을 거르지 않습니다 — 런타임도 그렇습니다.
+                        </MudText>
+                        break;
+                    default:
+                        <MudSlider T="double" @bind-Value="_confidence" Min="0.05" Max="0.95" Step="0.05" Color="Color.Info">
+                            신뢰도 @_confidence.ToString("0.00") 이상
+                        </MudSlider>
+                        <MudSlider T="double" @bind-Value="_iou" Min="0.1" Max="@IouMax" Step="0.05" Color="Color.Info" Class="mt-2">
+                            겹침(IoU) @_iou.ToString("0.00") 넘으면 같은 물체로 보고 하나만
+                        </MudSlider>
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mt-1">
+                            라인 검사 도구에 넣을 값으로 맞춰 보세요. 겹침은 런타임처럼 클래스마다 따로 거릅니다.
+                        </MudText>
+                        break;
+                }
             </MudPaper>
         </MudItem>
     </MudGrid>
@@ -79,25 +130,19 @@ else
 
     @if (_result is not null)
     {
-        var shown = _shots.Select(s => (Shot: s, Boxes: Visible(s.Result))).ToList();
-        var hit = shown.Count(x => x.Boxes.Count > 0);
-        <MudText Typo="Typo.body2" Class="mb-2">
-            후보가 있는 사진 @(hit) / @(shown.Count)장 · 후보 @(shown.Sum(x => x.Boxes.Count))개 · 추론 @(_result.ElapsedMs)ms
-        </MudText>
+        <MudText Typo="Typo.body2" Class="mb-2">@Summary() · 추론 @(_result.ElapsedMs)ms</MudText>
         <MudGrid Spacing="2">
-            @foreach (var (shot, boxes) in shown)
+            @foreach (var shot in _shots)
             {
+                var (pass, text) = Judge(shot.Result);
                 <MudItem xs="12" sm="6" md="4" lg="3">
                     <MudPaper Elevation="1" Class="pa-2" Style="cursor:pointer" @onclick="@(() => _open = shot)">
                         <div style="position:relative; line-height:0">
                             <img src="@shot.Image.ThumbnailUrl" alt="@shot.Image.FileName" style="width:100%; display:block" />
-                            @foreach (var d in boxes)
-                            {
-                                <div style="@BoxStyle(d)"></div>
-                            }
+                            @Overlay(shot.Result, pass, tags: false)
                         </div>
                         <MudText Typo="Typo.caption" Class="d-block mt-1" Style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap">@shot.Image.FileName</MudText>
-                        <MudText Typo="Typo.caption" Class="@(boxes.Count == 0 ? "mud-text-secondary" : "")">@Verdict(shot.Result, boxes)</MudText>
+                        <MudText Typo="Typo.caption" Class="@(pass is not null || Boxes(shot.Result).Count > 0 ? "" : "mud-text-secondary")">@text</MudText>
                     </MudPaper>
                 </MudItem>
             }
@@ -111,21 +156,28 @@ else
     <DialogContent>
         @if (_open is { } o)
         {
-            var boxes = Visible(o.Result);
+            var (pass, text) = Judge(o.Result);
             <div style="position:relative; line-height:0; max-height:70vh; display:inline-block">
                 <img src="@o.Image.ViewUrl" alt="@o.Image.FileName" style="max-width:100%; max-height:70vh; display:block" />
-                @foreach (var d in boxes)
-                {
-                    <div style="@BoxStyle(d)">
-                        <span style="@TagStyle(d)">@d.ClassName @d.Score.ToString("0.00")</span>
-                    </div>
-                }
+                @Overlay(o.Result, pass, tags: true)
             </div>
-            <MudText Typo="Typo.body2" Class="mt-2">@Verdict(o.Result, boxes)</MudText>
-            @if (o.Result.Detections.Count > boxes.Count)
+            <MudText Typo="Typo.body2" Class="mt-2">@text</MudText>
+            @if (o.Result.TopClasses is { Count: > 0 } top)
+            {
+                <MudSimpleTable Dense="true" Class="mt-2" Style="max-width:360px">
+                    <thead><tr><th>클래스</th><th>확률</th></tr></thead>
+                    <tbody>
+                        @foreach (var c in top)
+                        {
+                            <tr><td>@c.ClassName</td><td>@c.Score.ToString("0.0000")</td></tr>
+                        }
+                    </tbody>
+                </MudSimpleTable>
+            }
+            else if (o.Result.Detections.Count > Boxes(o.Result).Count)
             {
                 <MudText Typo="Typo.caption" Class="mud-text-secondary">
-                    문턱이나 겹침으로 가려진 후보 @(o.Result.Detections.Count - boxes.Count)개 — 신뢰도를 낮추면 보입니다.
+                    문턱@(IsDetection ? "이나 겹침" : "")으로 가려진 후보 @(o.Result.Detections.Count - Boxes(o.Result).Count)개 — 신뢰도를 낮추면 보입니다.
                 </MudText>
             }
         }
@@ -153,6 +205,11 @@ else
 
     private double _confidence = 0.25;
     private double _iou = 0.45;
+    private double _threshold = 0.5;
+    private bool _heatmap = true;
+    private HashSet<string> _okClasses = new(StringComparer.OrdinalIgnoreCase);
+
+    private bool IsDetection => _model?.TaskType == TaskType.Detection;
 
     /// <summary>YOLO 는 서버가 이미 느슨한 NMS 를 걸어 보냈으므로 그보다 느슨하게는 못 푼다</summary>
     private double IouMax => _result?.NmsIou ?? 0.95;
@@ -163,8 +220,11 @@ else
         {
             _model = await Api.ModelAsync(ModelId);
             _version = await Api.VersionAsync(VersionId);
-            // 클래스가 겹치는 데이터셋을 앞에 둔다 — 그 모델이 보던 사진일 가능성이 높다
-            var all = await Api.DatasetListAsync(TaskType.Detection);
+            // 라인 검사 도구의 기본값으로 시작한다 (검출 0.25 · 분류 · 분할 0.5)
+            _confidence = _model.TaskType is TaskType.Classification or TaskType.Segmentation ? 0.5 : 0.25;
+            _okClasses = TryOverlay.DefaultOkClasses(_version.Classes);
+            // 같은 작업의 데이터셋만, 클래스가 겹치는 것을 앞에 둔다 — 그 모델이 보던 사진일 가능성이 높다
+            var all = await Api.DatasetListAsync(_model.TaskType);
             _datasets = all.OrderByDescending(d => d.Classes.Intersect(_version.Classes).Count()).ThenBy(d => d.Name).ToList();
             _datasetId ??= _datasets.FirstOrDefault()?.Id;
         }
@@ -189,20 +249,84 @@ else
                 return;
             }
 
+            bool first = _result is null;
             _result = await Api.TryModelAsync(VersionId, picked.Select(i => i.Id).ToArray());
             var byId = _result.Images.ToDictionary(r => r.ImageId);
             _shots = picked.Where(i => byId.ContainsKey(i.Id)).Select(i => new Shot(i, byId[i.Id])).ToList();
             if (_iou > IouMax) _iou = IouMax;
+            // 이상탐지 문턱은 모델이 새긴 값으로 시작한다 — 사람이 움직인 뒤에는 다른 사진으로 돌려도 그대로 둔다
+            if (first && _result.Threshold is { } t) _threshold = t;
         }
         catch (MlopsApiException ex) { _error = ex.Describe(); }
         finally { _running = false; }
     }
 
-    private List<TryDetectionDto> Visible(TryImageResultDto r) => DetectionOverlay.Visible(r.Detections, _confidence, _iou);
+    /// <summary>상자로 그릴 것 — 검출은 문턱 + 클래스별 NMS, 분할은 문턱만, 분류 · 이상탐지는 없음</summary>
+    private List<TryDetectionDto> Boxes(TryImageResultDto r) => _model?.TaskType switch
+    {
+        TaskType.Detection => DetectionOverlay.Visible(r.Detections, _confidence, _iou),
+        TaskType.Segmentation => TryOverlay.Instances(r.Detections, _confidence),
+        _ => [],
+    };
 
-    private string Verdict(TryImageResultDto r, List<TryDetectionDto> boxes) =>
-        DetectionOverlay.Verdict(r.Error, r.MaxScore, boxes, _result?.ScoreFloor ?? 0.05);
+    /// <summary>판정 (합격 · 정상 = true) 과 사진 아래 문구. 검출 · 분할은 합격 기준이 도구 설정(개수 · 클래스)에 달려 있어 null.</summary>
+    private (bool? Pass, string Text) Judge(TryImageResultDto r)
+    {
+        switch (_model?.TaskType)
+        {
+            case TaskType.Classification:
+            {
+                var v = TryOverlay.Classify(r, _confidence, _okClasses);
+                return (v.Pass, v.Text);
+            }
+            case TaskType.Anomaly:
+            {
+                var v = TryOverlay.Anomaly(r, _threshold);
+                return (v.Pass, v.Text);
+            }
+            case TaskType.Segmentation:
+                return (null, TryOverlay.InstancesText(r, Boxes(r), _result?.ScoreFloor ?? 0.05));
+            default:
+                return (null, DetectionOverlay.Verdict(r.Error, r.MaxScore, Boxes(r), _result?.ScoreFloor ?? 0.05));
+        }
+    }
 
-    private static string BoxStyle(TryDetectionDto d) => DetectionOverlay.BoxStyle(d);
-    private static string TagStyle(TryDetectionDto d) => DetectionOverlay.TagStyle(d);
+    private string Summary()
+    {
+        var judged = _shots.Select(s => (Pass: Judge(s.Result).Pass, Count: Boxes(s.Result).Count)).ToList();
+        int failed = _shots.Count(s => s.Result.Error is not null);
+        string tail = failed > 0 ? $" · 돌리지 못함 {failed}장" : "";
+        return _model?.TaskType switch
+        {
+            TaskType.Classification => $"합격 {judged.Count(j => j.Pass == true)} · 불합격 {judged.Count(j => j.Pass == false)} / {judged.Count}장{tail}",
+            TaskType.Anomaly => $"정상 {judged.Count(j => j.Pass == true)} · 이상 {judged.Count(j => j.Pass == false)} / {judged.Count}장 (문턱 {_threshold:0.00}){tail}",
+            TaskType.Segmentation => $"인스턴스가 있는 사진 {judged.Count(j => j.Count > 0)} / {judged.Count}장 · 인스턴스 {judged.Sum(j => j.Count)}개{tail}",
+            _ => $"후보가 있는 사진 {judged.Count(j => j.Count > 0)} / {judged.Count}장 · 후보 {judged.Sum(j => j.Count)}개{tail}",
+        };
+    }
+
+    private RenderFragment Overlay(TryImageResultDto r, bool? pass, bool tags) => __builder =>
+    {
+        if (_model?.TaskType == TaskType.Anomaly && _heatmap && r.Heatmap is { } heat)
+        {
+            <img src="@heat" alt="" style="@TryOverlay.HeatmapStyle(0.4)" />
+        }
+        foreach (var d in Boxes(r))
+        {
+            if (d.Mask is not null)
+            {
+                <div style="@TryOverlay.MaskStyle(d)"></div>
+            }
+            <div style="@DetectionOverlay.BoxStyle(d)">
+                @if (tags)
+                {
+                    <span style="@DetectionOverlay.TagStyle(d)">@d.ClassName @d.Score.ToString("0.00")</span>
+                }
+            </div>
+        }
+        if (_model?.TaskType is TaskType.Classification or TaskType.Anomaly && r.Error is null)
+        {
+            <div style="@TryOverlay.FrameStyle(pass)"></div>
+        }
+    };
 }

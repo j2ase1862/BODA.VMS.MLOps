@@ -86,6 +86,7 @@ builder.Services.AddScoped<DatasetQueryService>();
 builder.Services.AddScoped<LabelingService>();
 builder.Services.AddScoped<DatasetSnapshotService>();
 builder.Services.AddScoped<DetectionInference>();
+builder.Services.AddScoped<TaskInference>();
 builder.Services.AddScoped<PrelabelService>();
 builder.Services.AddScoped<ModelTryService>();
 builder.Services.AddScoped<ActiveLearningService>();

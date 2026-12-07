@@ -42,12 +42,40 @@ public sealed record ResolveResponse(Guid ModelId, Guid ModelVersionId, int Numb
 public sealed record TryModelRequest(Guid[] ImageIds);
 
 /// <summary>후보 하나. 좌표는 0~1 정규화 (x, y 는 왼쪽 위)</summary>
-public sealed record TryDetectionDto(int ClassIndex, string ClassName, double Score, double X, double Y, double W, double H);
+/// <param name="Mask">인스턴스 분할의 마스크 — 상자 크기에 맞춰 늘려 겹칠 흰색 + 알파 PNG 의 data URL. 검출은 null.</param>
+public sealed record TryDetectionDto(int ClassIndex, string ClassName, double Score, double X, double Y, double W, double H, string? Mask = null);
 
-/// <param name="MaxScore">가장 높은 후보 점수. 후보가 없으면 null — 바닥값(ScoreFloor) 아래라 모른다는 뜻이다.</param>
-public sealed record TryImageResultDto(Guid ImageId, IReadOnlyList<TryDetectionDto> Detections, double? MaxScore, string? Error = null);
+/// <summary>분류 한 클래스의 확률 (소프트맥스)</summary>
+public sealed record TryClassScoreDto(int ClassIndex, string ClassName, double Score);
 
-/// <param name="NmsIou">서버가 YOLO 에 건 NMS 문턱. 화면은 이보다 낮은 값으로만 더 거를 수 있다. D-FINE 은 NMS 를 쓰지 않아 null.</param>
+/// <param name="MaxScore">검출 · 분할: 가장 높은 후보 점수(후보가 없으면 null — 바닥값 아래라 모른다는 뜻). 분류: 1위 확률. 이상탐지: 이상 점수.</param>
+/// <param name="TopClasses">분류: 확률 상위 클래스(1위부터). 다른 작업은 null.</param>
+/// <param name="Heatmap">이상탐지: 이상 맵을 색으로 칠한 PNG 의 data URL (사진 전체에 늘려 겹친다). 맵을 내지 않는 모델은 null.</param>
+public sealed record TryImageResultDto(
+    Guid ImageId, IReadOnlyList<TryDetectionDto> Detections, double? MaxScore, string? Error = null,
+    IReadOnlyList<TryClassScoreDto>? TopClasses = null, string? Heatmap = null);
+
+/// <param name="NmsIou">서버가 YOLO 에 건 NMS 문턱. 화면은 이보다 낮은 값으로만 더 거를 수 있다. D-FINE 은 NMS 를 쓰지 않아 null.
+/// 화면이 클래스별 NMS 를 거는 것은 검출뿐이다 — RF-DETR 분할은 런타임이 NMS 를 걸지 않는다.</param>
+/// <param name="TaskType">어느 작업으로 돌렸나 — 화면이 결과를 무엇으로 그릴지 정한다</param>
+/// <param name="Threshold">문턱 기본값. 이상탐지는 모델이 새긴 값(학습 스크립트가 문턱을 0.5 로 맞춰 내보낸다), 그 밖에는 null.</param>
 public sealed record TryModelResultDto(
     Guid ModelVersionId, ModelFormat Format, string[] Classes, double ScoreFloor, double? NmsIou,
-    IReadOnlyList<TryImageResultDto> Images, long ElapsedMs);
+    IReadOnlyList<TryImageResultDto> Images, long ElapsedMs,
+    TaskType TaskType = TaskType.Detection, double? Threshold = null);
+
+/// <summary>
+/// 돌려 보기를 지원하는 모델 — 서버의 거절과 화면의 [돌려 보기] 버튼이 같은 규칙을 쓴다.
+/// YOLO-seg 와 PP-OCR 은 결과 처리를 확인할 실제 모델이 아직 없어 빠져 있다.
+/// </summary>
+public static class ModelTrySupport
+{
+    public static bool Supports(TaskType task, ModelFormat format) => task switch
+    {
+        TaskType.Detection => format is ModelFormat.Yolo or ModelFormat.DFine,
+        TaskType.Classification => format == ModelFormat.Classifier,
+        TaskType.Anomaly => format == ModelFormat.Anomaly,
+        TaskType.Segmentation => format == ModelFormat.RfdetrSeg,
+        _ => false,
+    };
+}
