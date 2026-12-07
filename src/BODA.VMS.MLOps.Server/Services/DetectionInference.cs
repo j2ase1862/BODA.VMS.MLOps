@@ -15,10 +15,12 @@ namespace BODA.VMS.MLOps.Server.Services;
 /// 둘이 다르게 돌면 "돌려 보기에서는 잡혔는데 미리 채우기에서는 안 잡힌다" 가 생긴다.
 ///
 /// <para><b>전처리와 입력은 규약마다 다르고, 규약은 런타임(VMS)이 정한다.</b>
-/// YOLO 는 레터박스(<see cref="LetterBox"/>) + RGB 0~1. D-FINE 은 비율을 무시하고 늘려 맞춘 리사이즈 + RGB 0~1 에
+/// YOLO 는 레터박스(<see cref="LetterBox"/>, 여백 회색 114) + RGB 0~1. D-FINE 은 비율을 무시하고 늘려 맞춘 리사이즈 + RGB 0~1 에
 /// 원본 크기 <c>orig_target_sizes</c>(h, w, int64)를 함께 넣고, 상자를 원본 픽셀 xyxy 로 받는다
 /// (VMS <c>DFineOnnxEngine</c>, <c>train_dfine.py</c> export). 크기 입력을 빠뜨리면 세션 실행이 실패해,
 /// 한동안 D-FINE 모델의 사전 라벨링이 모든 사진을 건너뛰었다.</para>
+/// <para><b>픽셀까지 VMS 와 같게 만든다.</b> 리사이즈는 OpenCV <c>INTER_LINEAR</c> 이식(<see cref="TaskInference.ResizeLinear"/>),
+/// 디코딩 · 0~1 나누기 순서도 분류 · 분할과 같은 코드를 쓴다. SkiaSharp 리사이즈로는 상자가 1 px 남짓, 점수가 0.001 가량 달랐다.</para>
 /// <para>여기서 여는 모델은 업로드 검증을 이미 통과한 레지스트리 아티팩트다. 업로드 경로에서는 세션을 만들지 않는다
 /// (판별은 <c>OnnxSafeReader</c> 가 protobuf 만 읽는다).</para>
 /// </summary>
@@ -52,7 +54,7 @@ public sealed class DetectionInference(IArtifactStorage storage)
         }
     }
 
-    /// <param name="iou">YOLO 의 NMS 문턱. D-FINE 은 NMS 를 쓰지 않는다.</param>
+    /// <param name="iou">클래스별 NMS 문턱 (YOLO · D-FINE 모두, VMS 와 같다). 1 이상이면 D-FINE 은 거르지 않는다.</param>
     public async Task<List<Detection>> InferAsync(
         InferenceSession session, ModelFormat format, Image image, int inputSize,
         double confidence, double iou, CancellationToken ct)
@@ -64,14 +66,13 @@ public sealed class DetectionInference(IArtifactStorage storage)
 
         return await Task.Run(() =>
         {
-            using var bitmap = SKBitmap.Decode(memory)
-                ?? throw new ImageProcessor.UnsupportedImageException("이미지를 디코딩하지 못했습니다.");
+            using var bitmap = TaskInference.DecodeRgba(memory);
 
             if (format != ModelFormat.DFine)
             {
                 var box = LetterBox.For(bitmap.Width, bitmap.Height, inputSize);
                 var inputName = session.InputMetadata.Keys.First();
-                using var yolo = session.Run([NamedOnnxValue.CreateFromTensor(inputName, BuildInput(bitmap, box))]);
+                using var yolo = session.Run([NamedOnnxValue.CreateFromTensor(inputName, LetterBoxTensor(bitmap, box))]);
                 return ReadYolo(yolo, box, confidence, iou);
             }
 
@@ -81,7 +82,7 @@ public sealed class DetectionInference(IArtifactStorage storage)
                              ?? names.FirstOrDefault(n => session.InputMetadata[n].ElementType == typeof(long));
             var imagesInput = names.FirstOrDefault(n => n != sizesInput) ?? names[0];
 
-            var inputs = new List<NamedOnnxValue> { NamedOnnxValue.CreateFromTensor(imagesInput, BuildStretched(bitmap, inputSize)) };
+            var inputs = new List<NamedOnnxValue> { NamedOnnxValue.CreateFromTensor(imagesInput, StretchedTensor(bitmap, inputSize)) };
             if (sizesInput is not null)
             {
                 var sizes = new DenseTensor<long>([1, 2]);
@@ -90,71 +91,31 @@ public sealed class DetectionInference(IArtifactStorage storage)
                 inputs.Add(NamedOnnxValue.CreateFromTensor(sizesInput, sizes));
             }
             using var results = session.Run(inputs);
-            return ReadDFine(results, bitmap.Width, bitmap.Height, confidence, hasSizesInput: sizesInput is not null);
+            var found = ReadDFine(results, bitmap.Width, bitmap.Height, confidence, hasSizesInput: sizesInput is not null);
+            // VMS 는 D-FINE 에도 클래스별 NMS 를 건다 (낮은 문턱에서 겹친 상자). 1 이상이면 거르지 않는다 — 화면이 거른다.
+            return iou < 1 ? DetectionPostProcess.NonMaxSuppression(found, iou) : found;
         }, ct);
     }
 
     /// <summary>
-    /// 레터박스로 줄여 넣고 남는 자리는 회색(114)으로 채운다. 값은 0~1 로 나눈다 (Ultralytics 규약).
+    /// 레터박스 — VMS <c>YoloOnnxEngine</c> 와 같다: 줄인 그림(INTER_LINEAR)을 회색(114) 정사각형 가운데에 놓고 0~1 로 나눈다.
     /// </summary>
-    private static DenseTensor<float> BuildInput(SKBitmap source, LetterBox box)
+    public static DenseTensor<float> LetterBoxTensor(SKBitmap rgba, LetterBox box)
     {
-        var info = new SKImageInfo(box.ScaledWidth, box.ScaledHeight, SKColorType.Rgba8888, SKAlphaType.Unpremul);
-        using var resized = source.Resize(info, SKFilterQuality.Medium)
-            ?? throw new ImageProcessor.UnsupportedImageException("이미지를 모델 입력 크기로 줄이지 못했습니다.");
-
+        var resized = TaskInference.ResizeLinear(rgba.GetPixelSpan(), rgba.RowBytes, rgba.Width, rgba.Height, box.ScaledWidth, box.ScaledHeight);
         int size = box.InputSize;
-        var tensor = new DenseTensor<float>([1, 3, size, size]);
-        var buffer = tensor.Buffer.Span;
-        int plane = size * size;
-
-        const float pad = 114f / 255f;
-        buffer.Fill(pad);
-
-        var pixels = resized.GetPixelSpan();
-        int stride = resized.RowBytes;
+        var canvas = new byte[size * size * 3];
+        Array.Fill(canvas, (byte)114);
+        int rowBytes = box.ScaledWidth * 3;
         for (int y = 0; y < box.ScaledHeight; y++)
-        {
-            int row = y * stride;
-            int destinationRow = (y + box.PadY) * size + box.PadX;
-            for (int x = 0; x < box.ScaledWidth; x++)
-            {
-                int source4 = row + x * 4;
-                int destination = destinationRow + x;
-                buffer[destination] = pixels[source4] / 255f;
-                buffer[plane + destination] = pixels[source4 + 1] / 255f;
-                buffer[2 * plane + destination] = pixels[source4 + 2] / 255f;
-            }
-        }
-        return tensor;
+            Array.Copy(resized, y * rowBytes, canvas, ((y + box.PadY) * size + box.PadX) * 3, rowBytes);
+        return TaskInference.UnitTensor(canvas, size, size);
     }
 
-    /// <summary>D-FINE 규약 — 비율을 무시하고 입력 크기로 늘려 맞춘다. 여백 없음, RGB 0~1.</summary>
-    private static DenseTensor<float> BuildStretched(SKBitmap source, int size)
-    {
-        var info = new SKImageInfo(size, size, SKColorType.Rgba8888, SKAlphaType.Unpremul);
-        using var resized = source.Resize(info, SKFilterQuality.Medium)
-            ?? throw new ImageProcessor.UnsupportedImageException("이미지를 모델 입력 크기로 줄이지 못했습니다.");
-
-        var tensor = new DenseTensor<float>([1, 3, size, size]);
-        var buffer = tensor.Buffer.Span;
-        int plane = size * size;
-        var pixels = resized.GetPixelSpan();
-        int stride = resized.RowBytes;
-        for (int y = 0; y < size; y++)
-        {
-            int row = y * stride;
-            for (int x = 0; x < size; x++)
-            {
-                int source4 = row + x * 4;
-                int destination = y * size + x;
-                buffer[destination] = pixels[source4] / 255f;
-                buffer[plane + destination] = pixels[source4 + 1] / 255f;
-                buffer[2 * plane + destination] = pixels[source4 + 2] / 255f;
-            }
-        }
-        return tensor;
-    }
+    /// <summary>D-FINE 규약 — 비율을 무시하고 입력 크기로 늘려 맞춘다(INTER_LINEAR). 여백 없음, RGB 0~1.</summary>
+    public static DenseTensor<float> StretchedTensor(SKBitmap rgba, int size) =>
+        TaskInference.UnitTensor(
+            TaskInference.ResizeLinear(rgba.GetPixelSpan(), rgba.RowBytes, rgba.Width, rgba.Height, size, size), size, size);
 
     private static List<Detection> ReadYolo(
         IDisposableReadOnlyCollection<DisposableNamedOnnxValue> results, LetterBox box, double confidence, double iou)
@@ -164,8 +125,17 @@ public sealed class DetectionInference(IArtifactStorage storage)
         var dimensions = output.Dimensions;
         if (dimensions.Length != 3) return [];
 
-        // [1, 4+nc, anchors]
-        return DetectionPostProcess.Yolo(output.ToArray(), dimensions[1], dimensions[2], box, confidence, iou);
+        // [1, 4+nc, anchors] 가 보통이고, [1, anchors, 4+nc] 로 내보낸 모델도 있다 — 짧은 쪽이 채널 (VMS 와 같은 판별)
+        var values = output.ToArray();
+        if (dimensions[1] < dimensions[2])
+            return DetectionPostProcess.Yolo(values, dimensions[1], dimensions[2], box, confidence, iou);
+
+        int anchors = dimensions[1], channels = dimensions[2];
+        var transposed = new float[values.Length];
+        for (int a = 0; a < anchors; a++)
+            for (int c = 0; c < channels; c++)
+                transposed[c * anchors + a] = values[a * channels + c];
+        return DetectionPostProcess.Yolo(transposed, channels, anchors, box, confidence, iou);
     }
 
     private static List<Detection> ReadDFine(
@@ -196,7 +166,6 @@ public sealed class DetectionInference(IArtifactStorage storage)
 
         // 크기 입력이 없는 export 는 상자를 0~1 로 낼 수 있다 — 그때는 원본 크기로 나누지 않는다
         bool normalized = !hasSizesInput && boxes.Length > 0 && boxes.All(v => v <= 1.0001f);
-        return DetectionPostProcess.DFine(
-            labels, boxes, scores, count, normalized ? 1 : width, normalized ? 1 : height, confidence);
+        return DetectionPostProcess.DFine(labels, boxes, scores, count, width, height, confidence, normalizedBoxes: normalized);
     }
 }

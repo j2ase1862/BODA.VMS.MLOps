@@ -64,7 +64,7 @@ public static class DetectionPostProcess
             if (w <= 0 || h <= 0) continue;
 
             found.Add(new Detection(
-                box.BoxToNormalized(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2), best, bestScore));
+                box.CenterBoxToNormalized(cx, cy, w, h), best, bestScore));
         }
 
         return NonMaxSuppression(found, iou);
@@ -73,32 +73,33 @@ public static class DetectionPostProcess
     /// <summary>
     /// D-FINE deploy 출력 후처리. 상자가 이미 원본 픽셀이라 정규화만 한다.
     /// 모델이 고정 개수(예: 300)를 내놓고 뒤쪽은 점수가 0 이므로 문턱으로 자른다.
+    /// 상자는 VMS <c>DFineOnnxEngine</c> 과 같게 정수 픽셀로 반올림해 그림 안으로 자르고, 비면 버린다
+    /// (VMS 의 NMS 가 이 상자로 겹침을 본다).
     /// </summary>
+    /// <param name="normalizedBoxes">크기 입력이 없는 export 가 0~1 상자를 낸 경우 — 원본 크기를 곱한다</param>
     public static List<Detection> DFine(
         ReadOnlySpan<long> labels, ReadOnlySpan<float> boxes, ReadOnlySpan<float> scores,
-        int count, int originalWidth, int originalHeight, double confidence = 0.25)
+        int count, int originalWidth, int originalHeight, double confidence = 0.25, bool normalizedBoxes = false)
     {
         var found = new List<Detection>();
         if (count <= 0 || originalWidth <= 0 || originalHeight <= 0) return found;
         if (labels.Length < count || scores.Length < count || boxes.Length < count * 4) return found;
 
+        float sx = normalizedBoxes ? originalWidth : 1f, sy = normalizedBoxes ? originalHeight : 1f;
         for (int i = 0; i < count && found.Count < MaxDetections; i++)
         {
             double score = scores[i];
             if (score < confidence) continue;
 
-            double x1 = boxes[i * 4 + 0] / originalWidth;
-            double y1 = boxes[i * 4 + 1] / originalHeight;
-            double x2 = boxes[i * 4 + 2] / originalWidth;
-            double y2 = boxes[i * 4 + 3] / originalHeight;
+            int x1 = Math.Clamp((int)MathF.Round(boxes[i * 4 + 0] * sx), 0, originalWidth);
+            int y1 = Math.Clamp((int)MathF.Round(boxes[i * 4 + 1] * sy), 0, originalHeight);
+            int x2 = Math.Clamp((int)MathF.Round(boxes[i * 4 + 2] * sx), 0, originalWidth);
+            int y2 = Math.Clamp((int)MathF.Round(boxes[i * 4 + 3] * sy), 0, originalHeight);
+            if (x2 <= x1 || y2 <= y1) continue;
 
-            var normalized = new NormBox(
-                Math.Clamp(Math.Min(x1, x2), 0, 1),
-                Math.Clamp(Math.Min(y1, y2), 0, 1),
-                Math.Abs(x2 - x1), Math.Abs(y2 - y1)).Clamped();
-            if (normalized.Width <= 0 || normalized.Height <= 0) continue;
-
-            found.Add(new Detection(normalized, (int)labels[i], score));
+            found.Add(new Detection(new NormBox(
+                (double)x1 / originalWidth, (double)y1 / originalHeight,
+                (double)(x2 - x1) / originalWidth, (double)(y2 - y1) / originalHeight), (int)labels[i], score));
         }
         return [.. found.OrderByDescending(d => d.Score)];
     }

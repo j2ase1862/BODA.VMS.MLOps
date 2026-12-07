@@ -42,6 +42,16 @@ public class LetterBoxTests
     }
 
     [Fact]
+    public void 줄인_크기는_VMS_처럼_버린다()
+    {
+        // 2001 × (640/3000) = 426.88 — 반올림하면 427 이지만 라인 런타임은 426 으로 넣는다. 1 px 다르면 입력 전체가 다른 그림이다.
+        var box = LetterBox.For(3000, 2001, 640);
+        box.ScaledHeight.Should().Be(426);
+        box.PadY.Should().Be(107);
+        LetterBox.For(2448, 2048, 640).ScaledHeight.Should().Be(535);
+    }
+
+    [Fact]
     public void 입력_좌표를_원본_비율로_되돌린다()
     {
         // 1280×640 → 640×320 이 위아래 160 여백 안에 들어간다

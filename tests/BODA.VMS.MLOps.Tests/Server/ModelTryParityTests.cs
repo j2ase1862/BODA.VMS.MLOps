@@ -20,7 +20,7 @@ namespace BODA.VMS.MLOps.Tests.Server;
 /// <code>
 /// set MLOPS_TEST_GS_DL=D:\GS_TestData\DeepLearning
 /// </code>
-/// 폴더 규약: <c>{Classification,Anomaly,InstanceSeg}\models\*.onnx</c> · <c>images\*.png</c> · <c>expected\batch_step1_*.csv</c>.
+/// 폴더 규약: <c>{Classification,Anomaly,InstanceSeg,Detection}\models\*.onnx</c> · <c>images\*.png</c> · <c>expected\batch_step1_*.csv</c>.
 /// </summary>
 public class ModelTryParityTests : IClassFixture<LargeModelFactory>
 {
@@ -166,6 +166,52 @@ public class ModelTryParityTests : IClassFixture<LargeModelFactory>
                 ratio.Should().BeApproximately(vmsRatio, 0.02, $"{name} 인스턴스 {i} 마스크");
             }
         }
+    }
+
+    [Fact]
+    public async Task Dfine_detection_matches_vms()
+    {
+        if (Root is null) return;
+        var (eng, versionId, images, expected) = await PrepareAsync("Detection", TaskType.Detection, ["T", "Y"]);
+        var got = await TryAsync(eng, versionId, images.Values);
+        const string p = "Fitting Detection.";
+        // 레시피 Confidence · IoU (Detection\README.md) — 화면이 같은 값으로 거르는 규칙(DetectionOverlay)까지 거친다
+        const double vmsConfidence = 0.5, vmsIou = 0.45;
+        // 입력 픽셀 · 상자 반올림까지 같으므로 상자는 같은 정수 픽셀이어야 한다 (전에는 1 px 남짓 달랐다)
+        const double Tolerance = 1e-6;
+        string[] classes = ["T", "Y"];
+
+        double worst = 0;
+        foreach (var (name, id) in images)
+        {
+            var vms = expected[name];
+            using var picture = SKBitmap.Decode(Path.Combine(Root!, "Detection", "images", name));
+            int w = picture.Width, h = picture.Height;
+            var mine = BODA.VMS.MLOps.Client.Shared.DetectionOverlay.Visible(got[id].Detections, vmsConfidence, vmsIou);
+            int count = int.Parse(vms[p + "DetectionCount"]);
+            _out.WriteLine($"{name}: VMS {count}개 · 돌려 보기 {mine.Count}개");
+            mine.Should().HaveCount(count, name);
+
+            for (int i = 0; i < Math.Min(count, 4); i++)
+            {
+                string k = $"{p}Det{i}_";
+                string cls = classes[int.Parse(vms[k + "Class"])];
+                double x = D(vms[k + "X"]), y = D(vms[k + "Y"]), bw = D(vms[k + "Width"]), bh = D(vms[k + "Height"]);
+                var match = mine.Where(d => d.ClassName == cls)
+                    .OrderBy(d => Math.Abs(d.X * w - x) + Math.Abs(d.Y * h - y)).FirstOrDefault();
+                match.Should().NotBeNull($"{name} 객체 {i}");
+                double diff = Math.Abs(match!.Score - D(vms[k + "Confidence"]));
+                worst = Math.Max(worst, diff);
+                _out.WriteLine($"  {cls} VMS {vms[k + "Confidence"]} ({x},{y} {bw}×{bh}) · " +
+                               $"돌려 보기 {match.Score:0.000000} ({match.X * w:0.0},{match.Y * h:0.0} {match.W * w:0.0}×{match.H * h:0.0})");
+                diff.Should().BeLessThan(Close, name);
+                (match.X * w).Should().BeApproximately(x, Tolerance, name);
+                (match.Y * h).Should().BeApproximately(y, Tolerance, name);
+                (match.W * w).Should().BeApproximately(bw, Tolerance, name);
+                (match.H * h).Should().BeApproximately(bh, Tolerance, name);
+            }
+        }
+        _out.WriteLine($"점수 최대 차이 {worst:0.000000}");
     }
 
     private static byte[] Crop(byte[] png, SKRectI roi)
