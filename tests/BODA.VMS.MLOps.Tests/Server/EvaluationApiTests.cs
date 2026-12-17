@@ -203,6 +203,12 @@ public class EvaluationApiTests : IClassFixture<MlopsApiFactory>
         second.Run.Metrics["recall"].Should().BeApproximately((2d * k - 1) / (2 * k), 1e-9);
         second.Run.Metrics["meanIou"].Should().BeGreaterThan(0.99);
         second.Run.Metrics.Should().ContainKey("mAP50");
+
+        // 화면은 결과에 남은 상자로 문턱을 움직여 다시 센다 — 같은 문턱이면 서버가 낸 대표 숫자와 같아야 한다
+        var again = BODA.VMS.MLOps.Core.Evaluation.DetectionMetrics.Build(classes,
+            BODA.VMS.MLOps.Client.Shared.EvaluationView.ToEvalImages(second.Result!), second.Result!.Confidence!.Value);
+        (again.Missed, again.False).Should().Be(((int)second.Run.Metrics["missed"], (int)second.Run.Metrics["false"]));
+        again.MeanAveragePrecision.Should().Be(second.Run.Metrics["mAP50"]);
     }
 
     [Fact]

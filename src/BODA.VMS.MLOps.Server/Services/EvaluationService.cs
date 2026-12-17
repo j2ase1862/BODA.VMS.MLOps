@@ -5,6 +5,7 @@ using BODA.VMS.MLOps.Contracts.Models;
 using BODA.VMS.MLOps.Core.Domain;
 using BODA.VMS.MLOps.Core.Evaluation;
 using BODA.VMS.MLOps.Core.Inference;
+using BODA.VMS.MLOps.Core.Labeling;
 using BODA.VMS.MLOps.Server.Auth;
 using BODA.VMS.MLOps.Server.Data;
 using BODA.VMS.MLOps.Server.Data.Entities;
@@ -343,11 +344,12 @@ public sealed class EvaluationService(
         {
             await ProgressAsync(run, done++, ct);
             var truth = item.Labels.Select(l => (l.ClassName, Box: l.BoundingBox())).Where(l => l.Box is not null)
-                .Select(l => new EvalBox(l.ClassName, l.Box!.Value)).ToList();
+                .Select(l => new EvalBox(l.ClassName, Rounded(l.Box!.Value))).ToList();
             var found = await inference.InferAsync(session, version.Format, Required(images, item.ImageId), inputSize,
                 DetectionScoreFloor, DetectionPostProcess.DefaultIouThreshold, ct);
             scored.Add(new EvalImage(item.ImageId, truth, found.Select(d => new EvalBox(
-                d.ClassIndex >= 0 && d.ClassIndex < classes.Length ? classes[d.ClassIndex] : $"#{d.ClassIndex}", d.Box, d.Score)).ToList()));
+                d.ClassIndex >= 0 && d.ClassIndex < classes.Length ? classes[d.ClassIndex] : $"#{d.ClassIndex}",
+                Rounded(d.Box), Math.Round(d.Score, 4))).ToList()));
         }
 
         var report = DetectionMetrics.Build(classes, scored, DetectionConfidence);
@@ -366,9 +368,10 @@ public sealed class EvaluationService(
 
         string headline = $"물체 {report.Truth}개 중 놓침 {report.Missed}개 · 헛검출 {report.False}개 (신뢰도 {report.Confidence:0.00})" +
                           (report.MeanAveragePrecision is { } m ? $" · mAP50 {m:0.000}" : "");
+        // 결과에 남기는 값(자릿수를 줄인 것)으로 채점했다 — 화면이 이 결과로 다시 세면 같은 숫자가 나온다
+        static NormBox Rounded(NormBox b) => new(Math.Round(b.X, 5), Math.Round(b.Y, 5), Math.Round(b.Width, 5), Math.Round(b.Height, 5));
         static EvaluationBoxDto Dto(EvalBox b, bool truth) =>
-            new(b.ClassName, Math.Round(b.Box.X, 5), Math.Round(b.Box.Y, 5), Math.Round(b.Box.Width, 5), Math.Round(b.Box.Height, 5),
-                truth ? null : Math.Round(b.Score, 4));
+            new(b.ClassName, b.Box.X, b.Box.Y, b.Box.Width, b.Box.Height, truth ? null : b.Score);
         // 놓친 것이 있는 사진이 앞에, 그다음 헛검출이 있는 사진 — 화면은 문턱을 움직이면 다시 늘어놓는다
         var order = report.Images.Select((r, i) => (r, i)).OrderByDescending(t => t.r.Missed).ThenByDescending(t => t.r.False).Select(t => t.i);
         return (metrics, headline, new EvaluationResultDto([], Classes: classes,

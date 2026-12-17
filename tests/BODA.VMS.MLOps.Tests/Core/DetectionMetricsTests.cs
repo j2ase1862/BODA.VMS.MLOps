@@ -88,6 +88,17 @@ public class DetectionMetricsTests
     }
 
     [Fact]
+    public void 점수가_같은_상자는_한_묶음으로_받아들여_순서에_따라_AP_가_달라지지_않는다()
+    {
+        // 정답 1개에 점수가 같은 상자 둘 (하나는 맞고 하나는 틀림). 하나씩 세면 맞은 것이 먼저 오느냐에 따라 1 또는 0.5 가 된다
+        var hitFirst = new[] { Image([T(0.1, 0.1)], [T(0.1, 0.1, 0.9)]), Image([], [T(0.5, 0.5, 0.9)]) };
+        var missFirst = new[] { hitFirst[1], hitFirst[0] };
+
+        DetectionMetrics.AveragePrecision(hitFirst, "T").Should().Be(0.5);
+        DetectionMetrics.AveragePrecision(missFirst, "T").Should().Be(0.5);
+    }
+
+    [Fact]
     public void mAP_는_정답이_있는_클래스만_평균한다()
     {
         var report = DetectionMetrics.Build(Classes, [Image([T(0.1, 0.1)], [T(0.1, 0.1, 0.9)])], 0.5);

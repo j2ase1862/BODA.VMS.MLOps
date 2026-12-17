@@ -133,6 +133,9 @@ public static class DetectionMetrics
     /// 클래스 하나의 AP — 그 클래스의 상자를 모든 사진에 걸쳐 점수 높은 순으로 늘어놓고, 하나씩 받아들일 때마다의
     /// 정밀도·재현율 곡선 아래 넓이 (정밀도는 오른쪽 최댓값으로 고르게 편 것 — COCO · VOC2010 이후와 같다).
     /// 정답이 하나도 없는 클래스는 재현율을 말할 수 없어 null.
+    ///
+    /// <para>점수가 같은 상자들은 한 묶음으로 받아들인다 — 문턱으로는 그 사이를 가를 수 없기 때문이다.
+    /// 하나씩 세면 사진을 어떤 순서로 넣었느냐에 따라 값이 달라진다 (서버가 낸 숫자와 화면이 다시 센 숫자가 어긋났었다).</para>
     /// </summary>
     public static double? AveragePrecision(IReadOnlyList<EvalImage> images, string className, double matchIou = DefaultMatchIou)
     {
@@ -152,20 +155,22 @@ public static class DetectionMetrics
         }
         if (hits.Count == 0) return 0;
 
-        hits.Sort((a, b) => b.Score.CompareTo(a.Score));
-        var precision = new double[hits.Count];
-        var recall = new double[hits.Count];
-        int tp = 0;
-        for (int i = 0; i < hits.Count; i++)
+        var groups = hits.GroupBy(h => h.Score).OrderByDescending(g => g.Key)
+            .Select(g => (Count: g.Count(), Hits: g.Count(h => h.Hit))).ToList();
+        var precision = new double[groups.Count];
+        var recall = new double[groups.Count];
+        int tp = 0, accepted = 0;
+        for (int i = 0; i < groups.Count; i++)
         {
-            if (hits[i].Hit) tp++;
-            precision[i] = (double)tp / (i + 1);
+            tp += groups[i].Hits;
+            accepted += groups[i].Count;
+            precision[i] = (double)tp / accepted;
             recall[i] = (double)tp / total;
         }
-        for (int i = hits.Count - 2; i >= 0; i--) precision[i] = Math.Max(precision[i], precision[i + 1]);
+        for (int i = groups.Count - 2; i >= 0; i--) precision[i] = Math.Max(precision[i], precision[i + 1]);
 
         double area = 0, previous = 0;
-        for (int i = 0; i < hits.Count; i++)
+        for (int i = 0; i < groups.Count; i++)
         {
             area += (recall[i] - previous) * precision[i];
             previous = recall[i];
