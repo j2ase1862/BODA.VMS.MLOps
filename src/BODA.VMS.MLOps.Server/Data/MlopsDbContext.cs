@@ -21,6 +21,7 @@ public class MlopsDbContext(DbContextOptions<MlopsDbContext> options) : DbContex
     public DbSet<Image> Images => Set<Image>();
     public DbSet<DatasetImage> DatasetImages => Set<DatasetImage>();
     public DbSet<DatasetSplitLock> DatasetSplitLocks => Set<DatasetSplitLock>();
+    public DbSet<EvaluationRun> EvaluationRuns => Set<EvaluationRun>();
     public DbSet<Annotation> Annotations => Set<Annotation>();
     public DbSet<ImageLabelState> ImageLabelStates => Set<ImageLabelState>();
 
@@ -161,6 +162,15 @@ public class MlopsDbContext(DbContextOptions<MlopsDbContext> options) : DbContex
             e.HasIndex(x => x.PerceptualHash);
             e.HasIndex(x => x.CreatedAt);
             e.HasIndex(x => x.InspectionId);
+        });
+
+        b.Entity<EvaluationRun>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Split).HasConversion<string>();
+            e.Property(x => x.State).HasConversion<string>();
+            e.HasIndex(x => x.ModelVersionId);
+            e.HasIndex(x => x.DatasetVersionId);
         });
 
         b.Entity<DatasetSplitLock>(e =>

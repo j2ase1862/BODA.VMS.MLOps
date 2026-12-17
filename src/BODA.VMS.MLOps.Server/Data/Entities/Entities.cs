@@ -214,6 +214,29 @@ public class DatasetVersion
     public string SplitCountsJson { get; set; } = "{}";
 }
 
+/// <summary>
+/// 평가 한 번 — 모델 버전 × 데이터셋 판 × 분할. 판이 불변이라 같은 조합은 언제 돌려도 같은 답이다.
+/// 대표 숫자는 여기에, 사진별 결과는 스토리지의 JSON(<see cref="ResultKey"/>)에 둔다.
+/// </summary>
+public class EvaluationRun
+{
+    public Guid Id { get; set; }
+    public Guid ModelVersionId { get; set; }
+    public Guid DatasetVersionId { get; set; }
+    public DatasetSplit Split { get; set; }
+    public EvaluationState State { get; set; }
+    public int Done { get; set; }
+    public int Total { get; set; }
+    public string MetricsJson { get; set; } = "{}";
+    public string? Headline { get; set; }
+    public string? Error { get; set; }
+    public string? ResultKey { get; set; }
+    public string CreatedBy { get; set; } = "";
+    public DateTime CreatedAt { get; set; }
+    public DateTime? StartedAt { get; set; }
+    public DateTime? FinishedAt { get; set; }
+}
+
 /// <summary>감사 로그 — 카테고리 Model / Dataset / Training / Worker (개발 문서 §7)</summary>
 public class AuditLog
 {

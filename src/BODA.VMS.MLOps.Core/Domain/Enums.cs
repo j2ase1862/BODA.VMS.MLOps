@@ -152,3 +152,6 @@ public static class TrainingScriptExtensions
         _ => ModelFormat.Unknown
     };
 }
+
+/// <summary>평가(채점) 한 번의 상태. 서버 안에서 차례로 돈다 — 학습 작업과 달리 워커로 가지 않는다.</summary>
+public enum EvaluationState { Queued, Running, Succeeded, Failed }

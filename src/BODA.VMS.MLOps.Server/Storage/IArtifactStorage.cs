@@ -174,6 +174,7 @@ public static class StorageKeys
     public static string JobFile(Guid jobId, string fileName) => $"jobs/{jobId:N}/{SafeName(fileName)}";
     public static string Dataset(Guid id) => $"datasets/{id:N}.zip";
     public static string DatasetManifest(Guid id) => $"datasets/{id:N}.manifest.json";
+    public static string Evaluation(Guid id) => $"evaluations/{id:N}.json";
     public static string Pretrained(string @ref, string fileName) => $"pretrained/{SafeName(@ref)}/{SafeName(fileName)}";
 
     // 이미지도 내용 주소 지정 — 같은 사진을 여러 번 올려도 한 벌만 남는다

@@ -55,6 +55,12 @@ public sealed class MlopsApi(HttpClient http)
     /// <param name="datasetId">사진을 고른 데이터셋 — OCR 은 그 데이터셋의 글자 상자마다 읽고 라벨과 견준다</param>
     public Task<TryModelResultDto> TryModelAsync(Guid versionId, Guid[] imageIds, Guid? datasetId = null) =>
         PostAsync<TryModelRequest, TryModelResultDto>($"/api/model-versions/{versionId}/try", new TryModelRequest(imageIds, datasetId));
+    // 평가 — 굳은 판의 시험 사진에 돌려 정답과 견준다 (Engineer 이상). 서버 안에서 차례로 돌므로 만들면 곧바로 돌아온다.
+    public Task<List<EvaluationDto>> EvaluationsAsync(Guid versionId) => GetAsync<List<EvaluationDto>>($"/api/model-versions/{versionId}/evaluations");
+    public Task<EvaluationDto> CreateEvaluationAsync(Guid versionId, CreateEvaluationRequest req) =>
+        PostAsync<CreateEvaluationRequest, EvaluationDto>($"/api/model-versions/{versionId}/evaluations", req);
+    public Task<EvaluationDetailDto> EvaluationAsync(Guid id) => GetAsync<EvaluationDetailDto>($"/api/evaluations/{id}");
+    public Task DeleteEvaluationAsync(Guid id) => SendAsync(new HttpRequestMessage(HttpMethod.Delete, $"/api/evaluations/{id}"));
     public Task<ModelVersionDto> PromoteAsync(Guid versionId, PromoteRequest req) => PostAsync<PromoteRequest, ModelVersionDto>($"/api/model-versions/{versionId}/promote", req);
     /// <summary>라인 배포 이력 — 어느 라인이 어느 버전을 언제 받아 갔는지 (Engineer 이상).</summary>
     public Task<List<ModelDeliveryDto>> DeliveriesAsync(Guid modelId, Guid? versionId = null, int take = 100) =>

@@ -120,6 +120,11 @@ else
                                 @* 승격하기 전에 사진 위의 결과를 본다 — 지표 숫자만으로 라인에 내보내지 않게 *@
                                 <MudButton Href="@($"/models/{Id}/try/{context.Id}")">돌려 보기</MudButton>
                             }
+                            @if (EvaluationSupport.Supports(_model.TaskType, context.Format))
+                            {
+                                @* 돌려 보기는 몇 장을 눈으로, 평가는 시험 사진 전부를 정답과 견줘 숫자로 *@
+                                <MudButton Href="@($"/models/{Id}/evaluate/{context.Id}")">평가</MudButton>
+                            }
                             <MudButton OnClick="@(() => OpenPromote(context))">스테이지</MudButton>
                         </AuthorizeView>
                     </MudButtonGroup>

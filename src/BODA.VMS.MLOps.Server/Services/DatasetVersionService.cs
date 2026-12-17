@@ -75,6 +75,10 @@ public sealed class DatasetVersionService(
         var version = await db.DatasetVersions.FirstOrDefaultAsync(d => d.Id == id, ct) ?? throw ApiException.NotFound("데이터셋 버전");
         if (await db.TrainingJobs.AnyAsync(j => j.DatasetVersionId == id, ct))
             throw ApiException.Conflict(ErrorCodes.Validation, "이 버전으로 만든 학습 작업이 있어 지울 수 없습니다.");
+        // 평가도 이 판을 붙잡는다 — 판이 없어지면 그 점수가 어느 사진으로 나온 것인지 되짚을 수 없다
+        if (await db.EvaluationRuns.AnyAsync(r => r.DatasetVersionId == id, ct))
+            throw ApiException.Conflict(ErrorCodes.Validation,
+                "이 버전으로 채점한 평가가 있어 지울 수 없습니다. 모델 상세의 [평가] 에서 그 평가를 먼저 지우세요.");
 
         db.DatasetVersions.Remove(version);
         audit.Record(AuditService.Dataset, "VersionDeleted", user.Name, id.ToString(), new { version.Name });
