@@ -50,8 +50,9 @@ else
                 @* 사전 라벨링은 유형마다 초안의 뜻이 다르다 (창이 설명한다). 쓸 수 있는 모델이 없으면 창이 그렇게 말한다. *@
                 <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.AutoFixHigh"
                            OnClick="OpenPrelabelAsync">모델로 미리 채우기</MudButton>
-                @if (_dataset.TaskType == TaskType.Detection)
+                @if (_dataset.TaskType != TaskType.Ocr)
                 {
+                    @* OCR 은 훑지 않는다 — 인식 모델은 글자 줄 하나를 읽는데 수집 사진에는 읽을 자리가 정해져 있지 않다 *@
                     @* 수집 사진 중 모델이 헷갈린 것을 골라 담는다 (§5.5 4번) *@
                     <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.ManageSearch"
                                Href="@($"/datasets/{Id}/active-learning")">새 사진 훑기</MudButton>
@@ -297,7 +298,10 @@ else
                 }
 
                 <MudNumericField T="int" @bind-Value="_prelabelMax" Label="한 번에 볼 장 수" Min="1" Max="500"
-                                 Class="mt-3" HelperText="남으면 다시 눌러 이어서 하면 됩니다" />
+                                 Class="mt-3"
+                                 HelperText="@(_dataset?.TaskType == TaskType.Segmentation
+                                     ? "분할 모델은 무거워 큰 사진 한 장에 2초쯤 걸립니다 — 30장 안팎으로 나눠 돌리세요. 남으면 다시 눌러 이어서 하면 됩니다"
+                                     : "남으면 다시 눌러 이어서 하면 됩니다")" />
             }
         }
         else
@@ -706,6 +710,8 @@ else
                 }
             }
             _prelabelVersionId = _versionOptions.FirstOrDefault()?.Id ?? Guid.Empty;
+            // 분할(RF-DETR)은 CPU 에서 큰 사진 한 장에 2초쯤 걸린다 — 200장을 한 번에 돌리면 브라우저의 요청 제한(100초)에 걸린다
+            _prelabelMax = _dataset.TaskType == TaskType.Segmentation ? 30 : 200;
             // 라인 검사 도구의 기본 문턱에서 시작한다 (검출 0.25 · 분류 · 분할 0.5 · OCR 0.4)
             _prelabelConfidence = _dataset.TaskType switch
             {
