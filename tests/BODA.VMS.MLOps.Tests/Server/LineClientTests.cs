@@ -266,6 +266,46 @@ public class LineClientTests : IClassFixture<MlopsApiFactory>
         (await ErrorAsync(followRetired))!.Code.Should().Be(ErrorCodes.NotDeployable);
     }
 
+    /// <summary>
+    /// "내줄 버전이 없다" 와 "그런 모델 계열이 없다" 는 코드가 달라야 한다.
+    ///
+    /// <para>라인은 서버에 닿지 못하면 캐시에 받아 둔 파일로 검사를 잇는다. 운영에서 내리고 새 버전을 올리지 않은 것까지
+    /// 그렇게 이어 가면 내린 모델이 계속 쓰이므로, 그 답은 라인이 "쓰지 말라" 로 읽을 수 있게 따로 표시한다.
+    /// 계열이 없는 것은 서버를 새로 깔았거나 주소가 틀린 고장일 수 있어 종전 코드 그대로 둔다.</para>
+    /// </summary>
+    [Fact]
+    public async Task 내줄_버전이_없는_것과_계열이_없는_것은_코드가_다르다()
+    {
+        var eng = await _f.EngineerAsync();
+        var admin = await _f.AdminAsync();
+        var model = await CreateModelAsync(eng, "line-empty", TaskType.Detection, ["good", "defect"]);
+        var version = (await (await UploadVersionAsync(eng, model.Id, OnnxStubs.Bytes(OnnxStubs.DeployWithMeta),
+                new VersionUploadMeta(Classes: ["good", "defect"])))
+            .Content.ReadFromJsonAsync<ModelVersionDto>(Json))!;
+        (await admin.PostAsJsonAsync($"/api/model-versions/{version.Id}/promote", new PromoteRequest(ModelStage.Staging), Json)).EnsureSuccessStatusCode();
+        (await admin.PostAsJsonAsync($"/api/model-versions/{version.Id}/promote", new PromoteRequest(ModelStage.Production), Json)).EnsureSuccessStatusCode();
+        var (_, line) = await IssueAsync("LINE-EMPTY");
+        (await line.GetAsync($"/api/models/{model.Id}/resolve?stage=production")).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // 운영에서 내리기만 했다 — 운영 추종 참조로는 내줄 것이 없다
+        (await admin.PostAsJsonAsync($"/api/model-versions/{version.Id}/promote", new PromoteRequest(ModelStage.Staging, "오검출"), Json)).EnsureSuccessStatusCode();
+        var empty = await line.GetAsync($"/api/models/{model.Id}/resolve?stage=production");
+        empty.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        var emptyError = (await ErrorAsync(empty))!;
+        emptyError.Code.Should().Be(ErrorCodes.NoVersionToDeploy);
+        emptyError.Message.Should().Contain("운영");
+
+        // 번호로 고정했는데 그 번호가 없다
+        var missing = await line.GetAsync($"/api/models/{model.Id}/resolve?version=99");
+        missing.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await ErrorAsync(missing))!.Code.Should().Be(ErrorCodes.NoVersionToDeploy);
+
+        // 계열 자체가 없다 — 종전 코드 그대로
+        var noModel = await line.GetAsync($"/api/models/{Guid.NewGuid()}/resolve?stage=production");
+        noModel.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await ErrorAsync(noModel))!.Code.Should().Be(ErrorCodes.NotFound);
+    }
+
     [Fact]
     public async Task 라인_토큰으로_NG_사진을_올릴_수_있다()
     {

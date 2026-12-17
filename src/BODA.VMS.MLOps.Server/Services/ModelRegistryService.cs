@@ -338,7 +338,17 @@ public sealed class ModelRegistryService(
             v = await db.ModelVersions.AsNoTracking().Where(x => x.ModelId == modelId && x.Stage == target)
                 .OrderByDescending(x => x.Number).FirstOrDefaultAsync(ct);
         }
-        if (v is null) throw ApiException.NotFound(number is not null ? $"버전 {number}" : $"{stage ?? "production"} 스테이지 버전");
+        if (v is null)
+        {
+            // 계열은 있는데 그 참조로 내줄 버전이 없다 — 운영에서 내리고 새 버전을 올리지 않았거나, 고정한 버전을 지웠다.
+            // "계열이 없다"(서버를 새로 깔았거나 주소가 틀렸다)와 코드를 갈라 준다: 라인은 이쪽을 "쓰지 말라" 는 답으로 읽어
+            // 전에 받아 둔 파일로 이어 가지 않고, 계열이 없는 쪽은 고장으로 읽어 캐시본으로 검사를 잇는다.
+            var asked = number is not null ? $"v{number}" : stage ?? ModelReference.ProductionTag;
+            await RecordRefusalAsync(caller, modelId.ToString(), new { lineId = caller?.LineId, modelId, asked, reason = "none" }, ct);
+            throw new ApiException(404, ErrorCodes.NoVersionToDeploy, number is not null
+                ? $"v{number} 은(는) 이 모델 계열에 없습니다 (지워졌을 수 있습니다). 레시피가 가리키는 버전을 바꾸세요."
+                : $"{StageName(ParseStage(asked))} 단계에 올라와 있는 버전이 없습니다. 모델 상세에서 버전을 그 단계로 승격하세요.");
+        }
 
         if (!v.Stage.IsDeployable())
         {

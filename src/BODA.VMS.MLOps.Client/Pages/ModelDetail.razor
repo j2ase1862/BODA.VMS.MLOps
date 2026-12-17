@@ -336,6 +336,15 @@ else
             라인은 <strong>스테이징 · 운영</strong> 버전만 받습니다. 후보는 스테이징으로 올려야 라인에서 돌려 볼 수 있고,
             후보나 폐기로 내린 버전은 그것을 가리키는 레시피에도 더 내려가지 않습니다.
         </MudAlert>
+        @if (_promoting?.Stage == ModelStage.Production && _targetStage != ModelStage.Production)
+        {
+            @* 운영에서 내리기만 하면 운영 추종 라인은 받을 것이 없어진다 — 전에 받아 둔 파일로도 잇지 않는다.
+               바꾸려는 것이면 내리지 말고 새 버전을 운영으로 올리는 것이 맞다(이 버전은 그때 스테이징으로 내려간다). *@
+            <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">
+                운영 버전을 내리기만 하면 <strong>운영 추종 라인은 다음에 레시피를 열 때부터 모델을 받지 못합니다.</strong>
+                다른 버전으로 바꾸려는 것이면 그 버전을 운영으로 올리세요 — 이 버전은 자동으로 스테이징으로 내려갑니다.
+            </MudAlert>
+        }
         <MudSelect T="ModelStage" @bind-Value="_targetStage" Label="변경할 스테이지">
             @foreach (var s in Enum.GetValues<ModelStage>())
             {
