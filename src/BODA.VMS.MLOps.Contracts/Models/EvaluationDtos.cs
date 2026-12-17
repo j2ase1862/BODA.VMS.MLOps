@@ -32,8 +32,8 @@ public sealed record EvaluationCharPairDto(string Expected, string Read, int Cou
 /// 채점한 것 하나 — 분류는 사진 한 장, OCR 은 글자 줄 하나.
 /// </summary>
 /// <param name="Expected">정답 (분류: 클래스 이름, OCR: 라벨의 글자)</param>
-/// <param name="Predicted">모델의 답</param>
-/// <param name="Score">분류: 1위 확률, OCR: 줄 신뢰도 (0~1)</param>
+/// <param name="Predicted">모델의 답 (이상탐지: 대표 문턱에서의 판정 — <c>normal</c> 또는 <c>anomaly</c>)</param>
+/// <param name="Score">분류: 1위 확률, OCR: 줄 신뢰도 (0~1), 이상탐지: 이상 점수 (문턱 0.5 에 맞춘 값 — 1 을 넘을 수 있다)</param>
 /// <param name="X">OCR: 읽은 자리 (0~1 정규화). 분류는 null</param>
 public sealed record EvaluationItemDto(
     Guid ImageId, string Expected, string Predicted, double Score, bool Correct,
@@ -55,11 +55,13 @@ public sealed record EvaluationImageDto(Guid ImageId, IReadOnlyList<EvaluationBo
 /// <param name="Confidence">검출: 대표 숫자를 낸 신뢰도 문턱 (라인 검사 도구의 기본값)</param>
 /// <param name="ScoreFloor">검출: 모델 상자를 담은 바닥 점수 — 화면의 문턱은 이보다 내려가지 못한다</param>
 /// <param name="NmsIou">검출: 겹친 상자를 거른 문턱 (라인 검사 도구의 기본값)</param>
+/// <param name="Threshold">이상탐지: 대표 숫자를 낸 문턱 — 모델에 새긴 값(없으면 0.5). 점수가 이 값 이상이면 이상</param>
 public sealed record EvaluationResultDto(
     IReadOnlyList<EvaluationItemDto> Items,
     string[]? Classes = null, int[][]? Confusion = null, IReadOnlyList<EvaluationClassStatDto>? PerClass = null,
     IReadOnlyList<EvaluationCharPairDto>? CharPairs = null,
-    IReadOnlyList<EvaluationImageDto>? Images = null, double? Confidence = null, double? ScoreFloor = null, double? NmsIou = null);
+    IReadOnlyList<EvaluationImageDto>? Images = null, double? Confidence = null, double? ScoreFloor = null, double? NmsIou = null,
+    double? Threshold = null);
 
 public sealed record EvaluationDetailDto(EvaluationDto Run, EvaluationResultDto? Result);
 
@@ -74,6 +76,7 @@ public static class EvaluationSupport
         TaskType.Classification => format == ModelFormat.Classifier,
         TaskType.Ocr => format == ModelFormat.PpOcr,
         TaskType.Detection => format is ModelFormat.Yolo or ModelFormat.DFine,
+        TaskType.Anomaly => format == ModelFormat.Anomaly,
         _ => false,
     };
 }

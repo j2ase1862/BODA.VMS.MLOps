@@ -7,9 +7,11 @@ anomalib PatchCore 기반 이상 탐지 모델을 학습하고 ONNX로 변환합
     dataset/
     ├── train/
     │   └── good/         (정상 이미지만)
-    └── test/
-        ├── good/         (정상 테스트)
-        └── defect/       (불량 테스트)
+    ├── test/             (임계값을 맞추는 데 쓴다 — MLOps 의 "검증" 분할)
+    │   ├── good/         (정상 테스트)
+    │   └── defect/       (불량 테스트)
+    └── holdout/          (선택 · MLOps 의 "시험" 분할. 이 스크립트는 그 안의 사진을 읽지 않는다 —
+                           다 만든 모델을 MLOps 의 [평가] 가 이 사진으로 채점한다. 폴더 이름만 클래스 목록에 쓴다)
 
 stdout 프로토콜:
     [EPOCH] 1/1
@@ -31,7 +33,7 @@ stdout 프로토콜:
     입력 input[1,3,S,S] (VMS 가 리사이즈 · ImageNet 정규화한 RGB) →
     출력 anomaly_map[1,1,S,S] · pred_score[1]. 점수는 학습 때 정한 임계값이 0.5 가 되도록 정규화돼 있다.
     메타데이터 model_format=anomaly · method · imgsz · threshold · backbone · names.
-    names = {0: 'good', 1: <test/ 아래 정상 아닌 폴더, 이름순>…} — MLOps 가 모델 계열의 클래스와 대조한다.
+    names = {0: 'good', 1: <test/ · holdout/ 아래 정상 아닌 폴더, 이름순>…} — MLOps 가 모델 계열의 클래스와 대조한다.
 
 사전학습 백본 (--pretrained):
     백본 가중치는 원래 timm(Hugging Face) · torchvision 이 인터넷에서 받는다. MLOps 학습 워커는 오프라인 고정
@@ -373,11 +375,17 @@ def _use_local_timm_weights(path):
 
 
 def _class_names(dataset):
-    """정상(good) 다음에 test/ 아래 나머지 폴더를 이름순으로 — MLOps 모델 계열 클래스와 같은 순서로 입력한다."""
-    test_dir = os.path.join(dataset, "test")
-    others = sorted(d for d in os.listdir(test_dir)
-                    if d != "good" and os.path.isdir(os.path.join(test_dir, d))) if os.path.isdir(test_dir) else []
-    return ["good"] + (others or ["defect"])
+    """정상(good) 다음에 test/ · holdout/ 아래 나머지 폴더를 이름순으로 — MLOps 모델 계열 클래스와 같은 순서로 입력한다.
+
+    holdout/ 은 폴더 이름만 본다 (그 안의 사진은 시험 몫이라 읽지 않는다). 불량 사진을 전부 시험으로 떼어 둔 데이터셋에서
+    test/ 만 보면 클래스가 'defect' 하나로 줄어, 모델의 클래스가 데이터셋과 달라진다.
+    """
+    others = set()
+    for part in ("test", "holdout"):
+        part_dir = os.path.join(dataset, part)
+        if os.path.isdir(part_dir):
+            others.update(d for d in os.listdir(part_dir) if d != "good" and os.path.isdir(os.path.join(part_dir, d)))
+    return ["good"] + (sorted(others) or ["defect"])
 
 
 def _names_repr(names):

@@ -48,7 +48,7 @@ public interface IExportSink
 /// <list type="bullet">
 /// <item>yolo        — data.yaml + images/{train,val}/ + labels/{train,val}/*.txt (정규화 cx cy w h)</item>
 /// <item>imagefolder — {train,val}/{class}/*</item>
-/// <item>mvtec       — train/good/ + test/good/ + test/{class}/</item>
+/// <item>mvtec       — train/good/ + test/good/ + test/{class}/ (검증 몫 — 스크립트가 문턱을 맞춘다) + holdout/{good,class}/ (시험 분할 — 스크립트는 읽지 않는다)</item>
 /// <item>ppocr       — {train,val[,test]}_crops/ (글자 영역마다 한 장) + {train,val[,test]}_rec.txt (경로 TAB 라벨) + dict.txt</item>
 /// <item>coco        — images/{split}/ + annotations/instances_{split}.json</item>
 /// </list>
@@ -132,19 +132,22 @@ public static class DatasetExportWriter
 
     private static void WriteMvtec(ExportManifest m, IExportSink sink)
     {
-        // 정상은 train/good 과 test/good 으로, 이상은 test/{class} 로 간다.
-        // 스크립트가 train/good 만 보고 학습하므로 이상 샘플은 평가에만 쓰인다.
+        // 학습 분할의 정상은 train/good, 검증 분할의 정상은 test/good, 이상은 test/{class} 로 간다.
+        // 스크립트는 train/good 으로 학습하고 test/ 로 문턱을 맞춘다 — MVTec 의 "test" 가 우리에게는 검증 몫이다.
+        // 그래서 시험 분할은 test/ 가 아니라 holdout/ 으로 따로 낸다. 스크립트는 holdout/ 의 사진을 읽지 않는다
+        // (클래스 이름을 맞추려고 폴더 이름만 본다). test/ 에 함께 내던 동안은 채점할 사진으로 문턱을 맞추고 있었다.
         foreach (var img in m.Images)
         {
             var cls = img.Annotations.FirstOrDefault(a => a.Shape == AnnotationShape.Classification)?.ClassName;
             if (cls is null) continue;
 
             bool normal = IsNormalClass(cls);
+            string folder = normal ? "good" : SafeSegment(cls);
             var path = (normal, img.Split) switch
             {
+                (_, DatasetSplit.Test) => $"holdout/{folder}/{img.FileName}",
                 (true, DatasetSplit.Train) => $"train/good/{img.FileName}",
-                (true, _) => $"test/good/{img.FileName}",
-                (false, _) => $"test/{SafeSegment(cls)}/{img.FileName}",
+                _ => $"test/{folder}/{img.FileName}",
             };
             sink.WriteImage(path, img.ImageId);
         }

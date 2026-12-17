@@ -93,7 +93,7 @@ public sealed class EvaluationService(
 
         if (!EvaluationSupport.Supports(version.Model.TaskType, version.Format))
             throw ApiException.BadRequest(ErrorCodes.Validation,
-                $"이 모델은 아직 평가할 수 없습니다 ({version.Model.TaskType} · {version.Format}). 지금은 검출(YOLO · D-FINE) · 분류 · OCR(PP-OCR 인식)을 지원합니다.");
+                $"이 모델은 아직 평가할 수 없습니다 ({version.Model.TaskType} · {version.Format}). 지금은 검출(YOLO · D-FINE) · 분류 · 이상탐지 · OCR(PP-OCR 인식)을 지원합니다.");
         if (dataset.TaskType != version.Model.TaskType)
             throw ApiException.BadRequest(ErrorCodes.TaskTypeMismatch,
                 $"데이터셋 버전은 {dataset.TaskType} 인데 모델은 {version.Model.TaskType} 입니다.");
@@ -203,6 +203,7 @@ public sealed class EvaluationService(
                 ModelFormat.Classifier => await ClassifyAsync(run, version, items, images, ct),
                 ModelFormat.PpOcr => await ReadAsync(run, version, items, images, ct),
                 ModelFormat.Yolo or ModelFormat.DFine => await DetectAsync(run, version, items, images, ct),
+                ModelFormat.Anomaly => await AnomalyAsync(run, version, items, images, ct),
                 _ => throw new NotSupportedException($"{version.Format} 은(는) 아직 평가하지 않습니다."),
             };
 
@@ -317,6 +318,57 @@ public sealed class EvaluationService(
         string headline = $"줄 정확도 {report.LineAccuracy:P1} ({report.Correct}/{report.Lines}줄) · 글자 오류율 {report.CharErrorRate:P2}";
         return (metrics, headline, new EvaluationResultDto(
             Order(scored), CharPairs: report.Confusions.Select(c => new EvaluationCharPairDto(c.Expected, c.Read, c.Count)).ToList()));
+    }
+
+    /// <summary>모델에 문턱이 새겨져 있지 않을 때 쓰는 이상 문턱 — train_anomaly.py 가 점수를 맞춰 내보내는 값이자 라인 도구의 기본값</summary>
+    public const double DefaultAnomalyThreshold = 0.5;
+
+    /// <summary>
+    /// 이상탐지 — 사진마다 이상 점수를 내고, 판에 굳은 클래스(정상 클래스면 정상, 그 밖은 이상)와 견준다.
+    /// 놓침 · 과검은 문턱에 따라 달라지므로 점수를 그대로 남겨 화면이 문턱을 움직여 다시 세게 한다 —
+    /// 대표 숫자는 모델에 새긴 문턱에서 낸다. 라인에서 [Calibrate] 로 다른 문턱을 쓴다면 화면에서 그 값으로 봐야 한다.
+    /// </summary>
+    private async Task<(Dictionary<string, double>, string, EvaluationResultDto)> AnomalyAsync(
+        EvaluationRun run, ModelVersion version, List<DatasetSnapshotService.SnapshotItem> items, Dictionary<Guid, Image> images, CancellationToken ct)
+    {
+        using var session = inference.Open(version);
+        var size = TaskInference.InputSizeOf(session, version);
+        double threshold = ModelTryService.AnomalyThresholdOf(session) ?? DefaultAnomalyThreshold;
+        var scored = new List<EvaluationItemDto>(items.Count);
+
+        int done = 0;
+        foreach (var item in items)
+        {
+            await ProgressAsync(run, done++, ct);
+            var expected = item.Labels.FirstOrDefault(l => l.Shape == AnnotationShape.Classification)?.ClassName;
+            if (expected is null) continue;
+            using var bitmap = await tasks.DecodeAsync(Required(images, item.ImageId), ct);
+            double score = Math.Round((await Task.Run(() => tasks.Anomaly(session, bitmap, size), ct)).Score, 4);
+            bool anomalous = AnomalyMetrics.IsAnomalous(score, threshold);
+            scored.Add(new EvaluationItemDto(item.ImageId, expected, anomalous ? "anomaly" : "normal", score,
+                anomalous != BODA.VMS.MLOps.Core.Export.DatasetExportWriter.IsNormalClass(expected)));
+        }
+        if (scored.Count == 0) throw new InvalidOperationException("이 분할에 정상 · 이상 라벨이 붙은 사진이 없습니다.");
+
+        // 결과에 남기는 값(자릿수를 줄인 점수)으로 채점한다 — 화면이 이 결과로 다시 세면 같은 숫자가 나온다
+        var report = AnomalyMetrics.Build(scored.Select(s => (s.Expected, s.Score)), threshold);
+        var metrics = new Dictionary<string, double>
+        {
+            ["threshold"] = threshold, ["images"] = scored.Count, ["normals"] = report.Normals, ["anomalies"] = report.Anomalies,
+            ["missed"] = report.Missed, ["overkill"] = report.Overkill,
+        };
+        if (report.Recall is { } recall) metrics["recall"] = recall;
+        if (report.OverkillRate is { } overkill) metrics["overkillRate"] = overkill;
+        if (report.Auroc is { } auroc) metrics["auroc"] = auroc;
+        if (report.MaxNormalScore is { } maxNormal) metrics["maxNormalScore"] = maxNormal;
+        if (report.MinAnomalyScore is { } minAnomaly) metrics["minAnomalyScore"] = minAnomaly;
+
+        string headline = $"이상 {report.Anomalies}장 중 놓침 {report.Missed}장 · 정상 {report.Normals}장 중 과검 {report.Overkill}장 (문턱 {threshold:0.00})" +
+                          (report.Auroc is { } a ? $" · AUROC {a:0.000}" : "");
+        // 놓친 이상이 맨 앞 (점수가 낮은 순 — 문턱에서 먼 것부터), 그다음 과검 (점수가 높은 순), 맞은 것은 뒤
+        var ordered = scored.OrderBy(s => s.Correct ? 2 : s.Predicted == "normal" ? 0 : 1)
+            .ThenBy(s => s.Predicted == "normal" ? s.Score : -s.Score).ToList();
+        return (metrics, headline, new EvaluationResultDto(ordered, Threshold: threshold));
     }
 
     /// <summary>검출의 대표 숫자를 내는 신뢰도 문턱 — 라인 검사 도구(VMS)의 기본값</summary>

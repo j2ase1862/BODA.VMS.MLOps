@@ -203,6 +203,78 @@ else
                 </MudGrid>
             }
 
+            @if (_anomaly is { } ano)
+            {
+                double axisMax = EvaluationView.ScoreAxisMax(result.Items.Select(i => i.Score), _threshold);
+                var normalItems = result.Items.Where(i => BODA.VMS.MLOps.Core.Export.DatasetExportWriter.IsNormalClass(i.Expected)).ToList();
+                var anomalyItems = result.Items.Except(normalItems).ToList();
+                <MudGrid Class="mt-1">
+                    <MudItem xs="12" md="5">
+                        <MudSlider T="double" Value="_threshold" ValueChanged="SetThreshold" Min="0.05" Max="@axisMax" Step="0.005" Color="Color.Info">
+                            이상 점수 @_threshold.ToString("0.000") 이상이면 이상으로 봅니다
+                        </MudSlider>
+                        <MudSimpleTable Dense="true" Class="mt-2">
+                            <tbody>
+                                <tr><td>놓친 이상 (미검)</td><td><strong>@(ano.Missed)장</strong> / 이상 @(ano.Anomalies)장 <span class="mud-text-secondary">— 잡아낸 비율 @EvaluationView.Percent(ano.Recall)</span></td></tr>
+                                <tr><td>정상을 이상으로 (과검)</td><td><strong>@(ano.Overkill)장</strong> / 정상 @(ano.Normals)장 <span class="mud-text-secondary">— @EvaluationView.Percent(ano.OverkillRate)</span></td></tr>
+                                <tr><td>AUROC</td><td>@(ano.Auroc?.ToString("0.000") ?? "—") <span class="mud-text-secondary">— 문턱과 무관. 1 이면 점수로 완전히 갈리고 0.5 면 못 가릅니다</span></td></tr>
+                            </tbody>
+                        </MudSimpleTable>
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mt-1">
+                            모델에 새긴 문턱(@((result.Threshold ?? 0.5).ToString("0.00")))에서 시작합니다. 라인 검사 도구에서 정상 사진으로 [Calibrate] 한 값을 쓴다면 그 값으로 맞춰 보세요.
+                            이 화면에서 놓침 · 과검이 0 이 되는 값을 골라 그대로 쓰면, 그 문턱은 이 시험 사진에 맞춘 것이라 새 사진에서는 덜 맞을 수 있습니다.
+                        </MudText>
+                    </MudItem>
+                    <MudItem xs="12" md="7">
+                        <MudText Typo="Typo.subtitle2" Class="mb-1">점수 분포 — 눈금 하나가 사진 한 장</MudText>
+                        <div style="display:grid; grid-template-columns:auto 1fr; column-gap:12px; row-gap:6px; align-items:center">
+                            <MudText Typo="Typo.caption">정답이 정상 (@(normalItems.Count)장)</MudText>
+                            <div style="position:relative; height:24px; background:var(--mud-palette-background-gray); border-radius:4px">
+                                @foreach (var item in normalItems)
+                                {
+                                    <div title="@EvaluationView.AnomalyItemText(item, _threshold)" style="@EvaluationView.ScoreTickStyle(item.Score, axisMax, EvaluationView.AnomalyCorrect(item, _threshold))"></div>
+                                }
+                                <div style="@EvaluationView.ThresholdLineStyle(_threshold, axisMax)"></div>
+                            </div>
+                            <MudText Typo="Typo.caption">정답이 이상 (@(anomalyItems.Count)장)</MudText>
+                            <div style="position:relative; height:24px; background:var(--mud-palette-background-gray); border-radius:4px">
+                                @foreach (var item in anomalyItems)
+                                {
+                                    <div title="@EvaluationView.AnomalyItemText(item, _threshold)" style="@EvaluationView.ScoreTickStyle(item.Score, axisMax, EvaluationView.AnomalyCorrect(item, _threshold))"></div>
+                                }
+                                <div style="@EvaluationView.ThresholdLineStyle(_threshold, axisMax)"></div>
+                            </div>
+                            <span></span>
+                            <div class="d-flex justify-space-between mud-text-secondary" style="font-size:0.75rem">
+                                <span>0</span><span>점수 →</span><span>@axisMax.ToString("0.0")</span>
+                            </div>
+                        </div>
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mt-1">
+                            점선이 문턱입니다. 정상은 점선 왼쪽, 이상은 오른쪽에 있어야 맞습니다 — 틀린 쪽에 있는 눈금은 빨갛게 나옵니다. 눈금에 마우스를 올리면 점수가 보입니다.
+                        </MudText>
+                        @if (EvaluationView.SeparationNote(ano) is { } separation)
+                        {
+                            <MudText Typo="Typo.body2" Class="mt-2">@separation</MudText>
+                        }
+                        <MudSimpleTable Dense="true" Class="mt-2">
+                            <thead><tr><th>라벨</th><th>사진</th><th>이상으로 본 것</th><th>틀린 것</th><th>점수 범위</th></tr></thead>
+                            <tbody>
+                                @foreach (var c in ano.PerClass)
+                                {
+                                    <tr>
+                                        <td>@c.Name <span class="mud-text-secondary">(@(c.Normal ? "정상" : "이상"))</span></td>
+                                        <td>@(c.Count)장</td>
+                                        <td>@(c.JudgedAnomaly)장</td>
+                                        <td style="@(c.Wrong > 0 ? "color:var(--mud-palette-error); font-weight:600" : "")">@(c.Wrong)장 @(c.Wrong > 0 ? (c.Normal ? "과검" : "놓침") : "")</td>
+                                        <td>@c.MinScore.ToString("0.000") ~ @c.MaxScore.ToString("0.000")</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </MudSimpleTable>
+                    </MudItem>
+                </MudGrid>
+            }
+
             @if (result.PerClass is { Count: > 0 } perClass && result.Classes is { } classes && result.Confusion is { } confusion)
             {
                 <MudGrid Class="mt-1">
@@ -345,6 +417,45 @@ else
                 }
             </MudPaper>
         }
+        else if (_anomaly is { } judged)
+        {
+            // 놓친 이상이 앞 (문턱에서 먼 것부터), 그다음 과검, 맞은 것은 뒤
+            var listed = result.Items.Where(i => _showCorrect || !EvaluationView.AnomalyCorrect(i, _threshold))
+                .OrderBy(i => EvaluationView.AnomalyCorrect(i, _threshold) ? 2 : BODA.VMS.MLOps.Core.Evaluation.AnomalyMetrics.IsAnomalous(i.Score, _threshold) ? 1 : 0)
+                .ThenBy(i => BODA.VMS.MLOps.Core.Evaluation.AnomalyMetrics.IsAnomalous(i.Score, _threshold) ? -i.Score : i.Score).ToList();
+            <MudPaper Class="pa-4 mb-3" Elevation="1">
+                <div class="d-flex flex-wrap align-center gap-3 mb-2">
+                    <MudText Typo="Typo.subtitle1">틀린 것 @(judged.Missed + judged.Overkill)장 <span class="mud-text-secondary">/ @(scored)장</span></MudText>
+                    <MudSwitch T="bool" @bind-Value="_showCorrect" Color="Color.Info" Label="맞은 것도 보기" />
+                </div>
+                @if (listed.Count == 0)
+                {
+                    <MudText Typo="Typo.body2" Class="mud-text-secondary">이 문턱에서는 놓친 것도 과검도 없습니다.</MudText>
+                }
+                else
+                {
+                    <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mb-2">
+                        놓친 이상이 먼저 나옵니다 (문턱에서 먼 것부터). 사진을 열어 보면 라벨이 틀린 경우도 있습니다 — 그때는 라벨을 고치고 버전을 다시 뜨세요.
+                        @if (listed.Count > ShowMax) { <span>(앞의 @(ShowMax)장만 보입니다)</span> }
+                    </MudText>
+                    <MudGrid Spacing="2">
+                        @foreach (var item in listed.Take(ShowMax))
+                        {
+                            <MudItem xs="12" sm="6" md="4" lg="3">
+                                <MudPaper Elevation="1" Class="pa-2" Style="cursor:pointer" @onclick="@(() => _item = item)">
+                                    <img src="@EvaluationView.ThumbUrl(item.ImageId)" alt="" loading="lazy" style="width:100%; display:block" />
+                                    <MudText Typo="Typo.caption" Class="d-block mt-1" Style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap">
+                                        <MudIcon Icon="@(EvaluationView.AnomalyCorrect(item, _threshold) ? Icons.Material.Filled.CheckCircle : Icons.Material.Filled.Error)"
+                                                 Color="@(EvaluationView.AnomalyCorrect(item, _threshold) ? Color.Success : Color.Error)" Style="font-size:0.95rem; vertical-align:text-bottom" />
+                                        @EvaluationView.AnomalyItemText(item, _threshold)
+                                    </MudText>
+                                </MudPaper>
+                            </MudItem>
+                        }
+                    </MudGrid>
+                }
+            </MudPaper>
+        }
         else
         {
         <MudPaper Class="pa-4 mb-3" Elevation="1">
@@ -405,7 +516,11 @@ else
 
 <MudDialog Visible="@(_item is not null)" VisibleChanged="@(v => { if (!v) _item = null; })"
            Options="new DialogOptions { MaxWidth = MaxWidth.Large, FullWidth = true, CloseButton = true }">
-    <TitleContent><MudText Typo="Typo.h6">@(_item is { } t && _open is { } o ? EvaluationView.ItemText(t, o.Run.TaskType) : "")</MudText></TitleContent>
+    <TitleContent>
+        <MudText Typo="Typo.h6">
+            @(_item is { } t && _open is { } o ? (o.Run.TaskType == TaskType.Anomaly ? EvaluationView.AnomalyItemText(t, _threshold) : EvaluationView.ItemText(t, o.Run.TaskType)) : "")
+        </MudText>
+    </TitleContent>
     <DialogContent>
         @if (_item is { } item)
         {
@@ -437,6 +552,10 @@ else
     private List<BODA.VMS.MLOps.Core.Evaluation.EvalImage> _evalImages = [];
     private BODA.VMS.MLOps.Core.Evaluation.DetectionReport? _detection;
     private double _confidence = 0.25;
+
+    // 이상탐지 — 서버가 남긴 점수를 화면의 문턱으로 다시 센다
+    private BODA.VMS.MLOps.Core.Evaluation.AnomalyReport? _anomaly;
+    private double _threshold = 0.5;
     private (EvaluationImageDto Image, BODA.VMS.MLOps.Core.Evaluation.DetectionImageResult Result)? _shot;
     private bool _starting, _showCorrect;
     private string? _error;
@@ -510,6 +629,13 @@ else
             _showCorrect = false;
             _shot = null;
             _detection = null;
+            _anomaly = null;
+            if (_open is { Run.TaskType: TaskType.Anomaly, Result: { } scores })
+            {
+                // 모델에 새긴 문턱에서 시작한다 — 목록의 한 줄 요약과 같은 숫자가 보인다
+                _threshold = scores.Threshold ?? 0.5;
+                _anomaly = BODA.VMS.MLOps.Core.Evaluation.AnomalyMetrics.Build(scores.Items.Select(i => (i.Expected, i.Score)), _threshold);
+            }
             if (_open.Result is { Images: not null } result)
             {
                 // 대표 숫자를 낸 문턱(라인 도구의 기본값)에서 시작한다 — 목록의 한 줄 요약과 같은 숫자가 보인다
@@ -534,6 +660,13 @@ else
             await RefreshAsync();
         }
         catch (MlopsApiException ex) { Snackbar.Add(ex.Describe(), Severity.Error); }
+    }
+
+    private void SetThreshold(double value)
+    {
+        _threshold = value;
+        if (_open?.Result is { } result && _anomaly is not null)
+            _anomaly = BODA.VMS.MLOps.Core.Evaluation.AnomalyMetrics.Build(result.Items.Select(i => (i.Expected, i.Score)), value);
     }
 
     private void SetConfidence(double value)

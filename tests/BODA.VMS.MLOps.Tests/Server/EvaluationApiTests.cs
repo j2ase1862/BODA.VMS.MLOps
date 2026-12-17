@@ -212,6 +212,41 @@ public class EvaluationApiTests : IClassFixture<MlopsApiFactory>
     }
 
     [Fact]
+    public async Task 이상탐지는_정상_클래스가_아니면_이상으로_보고_놓침과_과검을_센다()
+    {
+        // 스텁은 어떤 사진에도 점수 0.7 을 낸다 (모델에 새긴 문턱 0.5) — 전부 "이상" 이다
+        var eng = await _f.EngineerAsync();
+        string[] classes = ["good", "scratch", "dent"];
+        var version = await VersionAsync(eng, OnnxStubs.AnomalyStub, TaskType.Anomaly, classes);
+        var dataset = await DatasetAsync(eng, TaskType.Anomaly, classes);
+        var ids = await ModelTryTests.UploadImagesAsync(eng, 5, seed: 9970);
+        await eng.PostAsJsonAsync($"/api/datasets/{dataset.Id}/images", new AddImagesRequest(ids), Json);
+        string[] truth = ["good", "good", "good", "scratch", "dent"];
+        for (int i = 0; i < ids.Length; i++)
+            await LabelAsync(eng, dataset.Id, ids[i], new AnnotationDto(AnnotationShape.Classification, truth[i]));
+        await SplitAsync(eng, dataset.Id, DatasetSplit.Test, ids[1], ids[2], ids[3], ids[4]);   // ids[0] 은 학습
+        var frozen = await SnapshotAsync(eng, dataset.Id);
+
+        var detail = await EvaluateAsync(eng, version.Id, frozen.Id);
+
+        detail.Run.State.Should().Be(EvaluationState.Succeeded, detail.Run.Error);
+        var m = detail.Run.Metrics;
+        (m["threshold"], m["normals"], m["anomalies"], m["missed"], m["overkill"]).Should().Be((0.5, 2d, 2d, 0d, 2d));
+        (m["recall"], m["overkillRate"], m["auroc"]).Should().Be((1d, 1d, 0.5), "점수가 전부 같으면 정상과 이상을 가르지 못한다");
+        detail.Run.Headline.Should().Contain("이상 2장 중 놓침 0장").And.Contain("정상 2장 중 과검 2장");
+
+        var result = detail.Result!;
+        result.Threshold.Should().Be(0.5);
+        result.Items.Should().HaveCount(4).And.OnlyContain(i => i.Predicted == "anomaly" && Math.Abs(i.Score - 0.7) < 1e-4);
+        result.Items.Take(2).Should().OnlyContain(i => i.Expected == "good" && !i.Correct, "틀린 것(과검)이 앞에 온다");
+        result.Items.Skip(2).Should().OnlyContain(i => i.Correct);
+
+        // 화면은 문턱을 움직여 같은 식으로 다시 센다 — 0.7 을 넘기면 전부 정상으로 뒤집힌다
+        var raised = BODA.VMS.MLOps.Core.Evaluation.AnomalyMetrics.Build(result.Items.Select(i => (i.Expected, i.Score)), 0.71);
+        (raised.Missed, raised.Overkill).Should().Be((2, 0));
+    }
+
+    [Fact]
     public async Task 채점할_수_없는_요청은_이유를_말하며_거절한다()
     {
         var eng = await _f.EngineerAsync();
@@ -244,9 +279,9 @@ public class EvaluationApiTests : IClassFixture<MlopsApiFactory>
         // 밖에서 올린 판 — 사진별 정답이 서버에 없다
         var uploaded = await UploadDatasetAsync(eng, $"ev-up-{Guid.NewGuid():N}"[..14], TaskType.Classification, "imagefolder");
         (await RefusedAsync(version.Id, new CreateEvaluationRequest(uploaded.Id))).Should().Contain("밖에서 올린");
-        // 아직 채점을 지원하지 않는 유형 (이상탐지) — 그럴듯한 숫자를 내느니 거절한다
-        var anomaly = await VersionAsync(eng, OnnxStubs.AnomalyStub, TaskType.Anomaly, ["good", "defect"]);
-        (await RefusedAsync(anomaly.Id, new CreateEvaluationRequest(noTest.Id))).Should().Contain("아직 평가할 수 없습니다");
+        // 아직 채점을 지원하지 않는 유형 (분할) — 그럴듯한 숫자를 내느니 거절한다
+        var unsupported = await VersionAsync(eng, OnnxStubs.RfdetrSegStub, TaskType.Segmentation, ["good", "defect"]);
+        (await RefusedAsync(unsupported.Id, new CreateEvaluationRequest(noTest.Id))).Should().Contain("아직 평가할 수 없습니다");
         // 없는 것
         await RefusedAsync(Guid.NewGuid(), new CreateEvaluationRequest(noTest.Id), HttpStatusCode.NotFound);
         await RefusedAsync(version.Id, new CreateEvaluationRequest(Guid.NewGuid()), HttpStatusCode.NotFound);
