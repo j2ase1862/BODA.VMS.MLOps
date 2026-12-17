@@ -39,7 +39,20 @@ public sealed record ResolveResponse(Guid ModelId, Guid ModelVersionId, int Numb
 /// 모델 돌려 보기 (개발 문서 §5.5 3번) — 고른 사진에 그 버전을 돌린다. 승격하는 사람이 지표 숫자만 보고 누르지 않게.
 /// 결과는 <see cref="TryModelResultDto.ScoreFloor"/> 까지 담아 보내므로 신뢰도 문턱은 화면이 바로 바꾼다.
 /// </summary>
-public sealed record TryModelRequest(Guid[] ImageIds);
+/// <param name="DatasetId">
+/// 사진을 고른 데이터셋. OCR 에서만 쓴다 — 인식 모델은 글자 줄 하나를 받으므로, 그 데이터셋에서 사람이 그린
+/// 글자 상자마다 잘라 읽고 라벨의 글자와 견준다. 주지 않았거나 그 사진에 상자가 없으면 사진 전체를 한 줄로 읽는다
+/// (ROI 로 잘라 둔 사진 — 라인 OCR 도구의 [Read ROI as One Line] 과 같다).
+/// </param>
+public sealed record TryModelRequest(Guid[] ImageIds, Guid? DatasetId = null);
+
+/// <summary>
+/// OCR 로 읽은 글자 한 줄. 좌표는 읽은 자리(0~1 정규화) — 라벨 상자이거나 사진 전체다.
+/// </summary>
+/// <param name="Text">읽은 글자 (앞뒤 공백을 뗀 것). 아무것도 못 읽었으면 빈 문자열</param>
+/// <param name="Confidence">0~1 — 낸 글자들의 확률 평균 (라인 OCR 도구의 Confidence/100 과 같은 값)</param>
+/// <param name="Expected">그 상자에 사람이 적은 글자. 라벨 없이 사진 전체를 읽었으면 null</param>
+public sealed record TryTextDto(double X, double Y, double W, double H, string Text, double Confidence, string? Expected = null);
 
 /// <summary>후보 하나. 좌표는 0~1 정규화 (x, y 는 왼쪽 위)</summary>
 /// <param name="Mask">인스턴스 분할의 마스크 — 상자 크기에 맞춰 늘려 겹칠 흰색 + 알파 PNG 의 data URL. 검출은 null.</param>
@@ -48,12 +61,15 @@ public sealed record TryDetectionDto(int ClassIndex, string ClassName, double Sc
 /// <summary>분류 한 클래스의 확률 (소프트맥스)</summary>
 public sealed record TryClassScoreDto(int ClassIndex, string ClassName, double Score);
 
-/// <param name="MaxScore">검출 · 분할: 가장 높은 후보 점수(후보가 없으면 null — 바닥값 아래라 모른다는 뜻). 분류: 1위 확률. 이상탐지: 이상 점수.</param>
+/// <param name="MaxScore">검출 · 분할: 가장 높은 후보 점수(후보가 없으면 null — 바닥값 아래라 모른다는 뜻). 분류: 1위 확률. 이상탐지: 이상 점수.
+/// OCR: 가장 자신 없는 줄의 신뢰도 (라인이 모니터링에 싣는 MinConfidence/100 과 같다). 읽은 줄이 없으면 null.</param>
 /// <param name="TopClasses">분류: 확률 상위 클래스(1위부터). 다른 작업은 null.</param>
 /// <param name="Heatmap">이상탐지: 이상 맵을 색으로 칠한 PNG 의 data URL (사진 전체에 늘려 겹친다). 맵을 내지 않는 모델은 null.</param>
+/// <param name="Texts">OCR: 읽은 줄들 (라벨 상자 순서). 다른 작업은 null.</param>
 public sealed record TryImageResultDto(
     Guid ImageId, IReadOnlyList<TryDetectionDto> Detections, double? MaxScore, string? Error = null,
-    IReadOnlyList<TryClassScoreDto>? TopClasses = null, string? Heatmap = null);
+    IReadOnlyList<TryClassScoreDto>? TopClasses = null, string? Heatmap = null,
+    IReadOnlyList<TryTextDto>? Texts = null);
 
 /// <param name="NmsIou">서버가 YOLO 에 건 NMS 문턱. 화면은 이보다 낮은 값으로만 더 거를 수 있다. D-FINE 은 NMS 를 쓰지 않아 null.
 /// 화면이 클래스별 NMS 를 거는 것은 검출뿐이다 — RF-DETR 분할은 런타임이 NMS 를 걸지 않는다.</param>
@@ -66,7 +82,8 @@ public sealed record TryModelResultDto(
 
 /// <summary>
 /// 돌려 보기를 지원하는 모델 — 서버의 거절과 화면의 [돌려 보기] 버튼이 같은 규칙을 쓴다.
-/// YOLO-seg 와 PP-OCR 은 결과 처리를 확인할 실제 모델이 아직 없어 빠져 있다.
+/// YOLO-seg 는 결과 처리를 확인할 실제 모델이 아직 없어 빠져 있다. OCR 은 PP-OCR <b>인식</b> 모델이다
+/// (글자 찾기 모델은 학습하지 않는다 — 인식 모델이 아니면 서버가 이유를 말하며 거절한다).
 /// </summary>
 public static class ModelTrySupport
 {
@@ -76,6 +93,7 @@ public static class ModelTrySupport
         TaskType.Classification => format == ModelFormat.Classifier,
         TaskType.Anomaly => format == ModelFormat.Anomaly,
         TaskType.Segmentation => format == ModelFormat.RfdetrSeg,
+        TaskType.Ocr => format == ModelFormat.PpOcr,
         _ => false,
     };
 }

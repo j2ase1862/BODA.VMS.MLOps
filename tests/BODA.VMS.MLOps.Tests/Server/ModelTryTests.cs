@@ -185,12 +185,12 @@ public class ModelTryTests : IClassFixture<MlopsApiFactory>
     }
 
     [Fact]
-    public async Task Refuses_ocr_and_yolo_seg_until_checked_with_a_real_model()
+    public async Task Refuses_yolo_seg_until_checked_with_a_real_model()
     {
         // 결과 처리를 확인할 실제 모델이 없다 — 그럴듯한 결과를 보여 주느니 거절한다. 거절은 모델 파일을 열기 전에.
         var eng = await _f.EngineerAsync();
         var ids = await UploadImagesAsync(eng, 1, seed: 810);
-        foreach (var (task, format) in new[] { (TaskType.Ocr, ModelFormat.PpOcr), (TaskType.Segmentation, ModelFormat.YoloSeg) })
+        foreach (var (task, format) in new[] { (TaskType.Segmentation, ModelFormat.YoloSeg) })
         {
             var model = await CreateModelAsync(eng, $"try-no-{Guid.NewGuid():N}"[..14], task, ["a", "b"]);
             var versionId = Guid.NewGuid();
@@ -208,6 +208,84 @@ public class ModelTryTests : IClassFixture<MlopsApiFactory>
             refused.StatusCode.Should().Be(HttpStatusCode.BadRequest);
             (await ErrorAsync(refused))!.Message.Should().Contain("아직 돌려 볼 수 없습니다");
         }
+    }
+
+    /// <summary>
+    /// OCR — 인식 모델은 글자 줄 하나를 받는다. 읽을 자리는 사진을 고른 데이터셋의 글자 상자가 정하고,
+    /// 읽은 글자를 그 라벨과 나란히 돌려준다 (화면이 같은지 다른지를 보여 준다).
+    /// </summary>
+    [Fact]
+    public async Task Ocr_reads_each_labelled_box_and_returns_the_label_beside_it()
+    {
+        var eng = await _f.EngineerAsync();
+        var model = await CreateModelAsync(eng, $"try-ocr-{Guid.NewGuid():N}"[..14], TaskType.Ocr, ["text"]);
+        var upload = await UploadVersionAsync(eng, model.Id, OnnxStubs.Bytes(OnnxStubs.PpOcrRecReadsStub));
+        upload.StatusCode.Should().Be(HttpStatusCode.Created, await upload.Content.ReadAsStringAsync());
+        var version = (await upload.Content.ReadFromJsonAsync<ModelVersionDto>(Json))!;
+        version.Format.Should().Be(ModelFormat.PpOcr);
+
+        var dataset = (await (await eng.PostAsJsonAsync("/api/datasets",
+            new CreateDatasetRequest($"try-ocr-{Guid.NewGuid():N}"[..14], TaskType.Ocr, ["text"]), Json))
+            .Content.ReadFromJsonAsync<DatasetDto>(Json))!;
+        var ids = await UploadImagesAsync(eng, 2, seed: 830);
+        await eng.PostAsJsonAsync($"/api/datasets/{dataset.Id}/images", new AddImagesRequest(ids), Json);
+        (await eng.PutAsJsonAsync($"/api/datasets/{dataset.Id}/images/{ids[0]}/labels", new SaveLabelsRequest([
+            new AnnotationDto(AnnotationShape.Text, "text", 0.1, 0.1, 0.6, 0.2, Text: "AB 1"),     // 스텁이 읽는 글자와 같다
+            new AnnotationDto(AnnotationShape.Text, "text", 0.1, 0.6, 0.6, 0.2, Text: "AB 7"),     // 한 글자 다르다
+        ], true), Json)).EnsureSuccessStatusCode();   // ids[1] 은 라벨이 없다
+
+        var res = await eng.PostAsJsonAsync($"/api/model-versions/{version.Id}/try", new TryModelRequest(ids, dataset.Id), Json);
+        res.StatusCode.Should().Be(HttpStatusCode.OK, await res.Content.ReadAsStringAsync());
+        var result = (await res.Content.ReadFromJsonAsync<TryModelResultDto>(Json))!;
+        result.TaskType.Should().Be(TaskType.Ocr);
+
+        var labelled = result.Images.Single(i => i.ImageId == ids[0]);
+        labelled.Error.Should().BeNull();
+        labelled.Texts!.Select(t => (t.Text, t.Expected)).Should().Equal(("AB 1", "AB 1"), ("AB 1", "AB 7"));
+        labelled.Texts![0].Confidence.Should().BeApproximately(0.8, 1e-4);
+        (labelled.Texts[0].X, labelled.Texts[0].Y, labelled.Texts[0].W, labelled.Texts[0].H).Should().Be((0.1, 0.1, 0.6, 0.2));
+        labelled.MaxScore.Should().BeApproximately(0.8, 1e-4, "가장 자신 없는 줄의 신뢰도 — 라인이 모니터링에 싣는 값과 같다");
+
+        // 상자가 없는 사진은 사진 전체를 한 줄로 읽는다 (ROI 로 잘라 둔 사진). 견줄 라벨은 없다.
+        var whole = result.Images.Single(i => i.ImageId == ids[1]);
+        whole.Texts!.Should().ContainSingle();
+        (whole.Texts![0].X, whole.Texts[0].Y, whole.Texts[0].W, whole.Texts[0].H).Should().Be((0d, 0d, 1d, 1d));
+        whole.Texts[0].Text.Should().Be("AB 1");
+        whole.Texts[0].Expected.Should().BeNull();
+
+        // 데이터셋을 주지 않으면 라벨이 있는 사진도 전체를 한 줄로 읽는다
+        var plain = (await (await eng.PostAsJsonAsync($"/api/model-versions/{version.Id}/try", new TryModelRequest([ids[0]]), Json))
+            .Content.ReadFromJsonAsync<TryModelResultDto>(Json))!;
+        plain.Images[0].Texts!.Should().ContainSingle().Which.Expected.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Ocr_without_a_character_dictionary_is_refused_with_the_reason()
+    {
+        // 사전 없이 읽으면 글자가 통째로 어긋난 결과가 그럴듯하게 나온다 — 사진을 돌리기 전에 멈춘다
+        var eng = await _f.EngineerAsync();
+        var model = await CreateModelAsync(eng, $"try-ocr-{Guid.NewGuid():N}"[..14], TaskType.Ocr, ["text"]);
+        var ids = await UploadImagesAsync(eng, 1, seed: 840);
+        var versionId = Guid.NewGuid();
+        using (var scope = _f.Services.CreateScope())
+        {
+            // 분류 스텁의 파일을 PP-OCR 버전으로 걸어 둔다 — metadata 에 character 가 없는 "PP-OCR" 이다
+            var storage = scope.ServiceProvider.GetRequiredService<BODA.VMS.MLOps.Server.Storage.IArtifactStorage>();
+            var key = $"models/no-dict-{versionId:N}.onnx";
+            await storage.SaveAsync(key, new MemoryStream(OnnxStubs.Bytes(OnnxStubs.YoloStub)), default);
+            var db = scope.ServiceProvider.GetRequiredService<MlopsDbContext>();
+            db.ModelVersions.Add(new ModelVersion
+            {
+                Id = versionId, ModelId = model.Id, Number = 1, Sha256 = new string('d', 64), ArtifactKey = key,
+                Format = ModelFormat.PpOcr, ClassesJson = """["text"]""", CreatedBy = "test", CreatedAt = DateTime.UtcNow,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var refused = await eng.PostAsJsonAsync($"/api/model-versions/{versionId}/try", new TryModelRequest(ids), Json);
+
+        refused.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await ErrorAsync(refused))!.Message.Should().Contain("문자 사전");
     }
 
     [Fact]

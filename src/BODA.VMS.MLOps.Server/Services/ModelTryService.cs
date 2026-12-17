@@ -2,6 +2,8 @@ using System.Diagnostics;
 using BODA.VMS.MLOps.Contracts;
 using BODA.VMS.MLOps.Contracts.Models;
 using BODA.VMS.MLOps.Core.Domain;
+using BODA.VMS.MLOps.Core.Inference;
+using BODA.VMS.MLOps.Core.Labeling;
 using BODA.VMS.MLOps.Server.Data;
 using Microsoft.EntityFrameworkCore;
 
@@ -34,7 +36,7 @@ public sealed class ModelTryService(
 
         if (!Supports(version.Model.TaskType, version.Format))
             throw ApiException.BadRequest(ErrorCodes.Validation,
-                $"이 모델은 아직 돌려 볼 수 없습니다 ({version.Model.TaskType} · {version.Format}). 돌려 보기는 검출(YOLO · D-FINE) · 분류 · 이상탐지 · RF-DETR 분할을 지원합니다 — YOLO 분할 · OCR 은 결과 처리를 확인할 실제 모델이 아직 없습니다.");
+                $"이 모델은 아직 돌려 볼 수 없습니다 ({version.Model.TaskType} · {version.Format}). 돌려 보기는 검출(YOLO · D-FINE) · 분류 · 이상탐지 · RF-DETR 분할 · OCR(PP-OCR 인식)을 지원합니다 — YOLO 분할은 결과 처리를 확인할 실제 모델이 아직 없습니다.");
 
         var ids = (req.ImageIds ?? []).Distinct().ToArray();
         if (ids.Length == 0)
@@ -45,6 +47,7 @@ public sealed class ModelTryService(
         var images = await db.Images.AsNoTracking().Where(i => ids.Contains(i.Id)).ToDictionaryAsync(i => i.Id, ct);
         var classes = Mapping.Json(version.ClassesJson, Array.Empty<string>());
         bool detection = version.Model.TaskType == TaskType.Detection;
+        bool ocr = version.Format == ModelFormat.PpOcr;
         int inputSize = DetectionInference.InputSizeOf(version);
         double? nms = version.Format == ModelFormat.Yolo ? NmsIou : null;
         double? threshold = null;
@@ -55,6 +58,9 @@ public sealed class ModelTryService(
         {
             var size = detection ? (inputSize, inputSize) : TaskInference.InputSizeOf(session, version);
             if (version.Format == ModelFormat.Anomaly) threshold = AnomalyThresholdOf(session);
+            // OCR: 사전이 없으면 사진을 돌리기 전에 멈춘다. 글자 상자는 사진을 고른 데이터셋의 라벨에서 온다.
+            string[]? characters = ocr ? TaskInference.OcrCharactersOf(session) : null;
+            var textBoxes = ocr ? await TextBoxesAsync(req.DatasetId, ids, ct) : null;
             foreach (var id in ids)   // 고른 순서대로 돌려준다 — 화면의 격자 순서와 같게
             {
                 ct.ThrowIfCancellationRequested();
@@ -74,6 +80,12 @@ public sealed class ModelTryService(
                                 Math.Round(d.Score, 4), d.Box.X, d.Box.Y, d.Box.Width, d.Box.Height))
                             .ToList();
                         results.Add(new TryImageResultDto(id, detections, detections.Count == 0 ? null : detections[0].Score));
+                    }
+                    else if (ocr)
+                    {
+                        using var bitmap = await tasks.DecodeAsync(image, ct);
+                        var boxes = textBoxes!.GetValueOrDefault(id, []);
+                        results.Add(await Task.Run(() => RunOcr(session, bitmap, boxes, characters!, id), ct));
                     }
                     else
                     {
@@ -97,6 +109,58 @@ public sealed class ModelTryService(
     }
 
     public static bool Supports(TaskType task, ModelFormat format) => ModelTrySupport.Supports(task, format);
+
+    /// <summary>
+    /// 그 데이터셋에서 사람이 그린 글자 상자 (사진별, 읽는 순서 — 위에서 아래로, 같은 높이면 왼쪽부터). 인식 모델은 글자 줄 하나를 받으므로 읽을 자리가 있어야 한다 —
+    /// 라인에서는 그 자리를 검사 도구의 ROI(또는 글자 찾기 모델)가 정하고, 여기서는 라벨 상자가 정한다.
+    /// 라벨의 글자를 함께 들고 가 읽은 글자와 견준다. 데이터셋을 주지 않았으면 비어 있다(사진 전체를 한 줄로 읽는다).
+    /// </summary>
+    private async Task<Dictionary<Guid, List<(NormBox Box, string? Text)>>> TextBoxesAsync(Guid? datasetId, Guid[] imageIds, CancellationToken ct)
+    {
+        var result = new Dictionary<Guid, List<(NormBox, string?)>>();
+        if (datasetId is not { } id) return result;
+
+        var rows = await db.Annotations.AsNoTracking()
+            .Where(a => a.DatasetId == id && imageIds.Contains(a.ImageId) && a.Shape == AnnotationShape.Text)
+            .ToListAsync(ct);
+        foreach (var row in rows)
+        {
+            if (AnnotationPayload.FromJson(row.Shape, row.ClassName, row.PayloadJson) is not { Box: { } box } label) continue;
+            if (!result.TryGetValue(row.ImageId, out var list)) result[row.ImageId] = list = [];
+            list.Add((box, label.Text));
+        }
+        // 한 번에 저장한 라벨은 만든 시각이 같아 그 순서로는 줄이 뒤섞인다 — 자리로 정한다
+        foreach (var list in result.Values)
+            list.Sort((a, b) => a.Item1.Y != b.Item1.Y ? a.Item1.Y.CompareTo(b.Item1.Y) : a.Item1.X.CompareTo(b.Item1.X));
+        return result;
+    }
+
+    /// <summary>
+    /// OCR — 라벨 상자마다 한 줄씩 읽는다. 상자가 없으면 사진 전체를 한 줄로 읽는다 (ROI 로 잘라 둔 사진).
+    /// 못 읽은 줄도 빈 글자로 담아 보낸다 — 화면이 "라벨은 있는데 못 읽었다" 를 보여 줘야 한다.
+    /// </summary>
+    private TryImageResultDto RunOcr(
+        Microsoft.ML.OnnxRuntime.InferenceSession session, SkiaSharp.SKBitmap bitmap,
+        List<(NormBox Box, string? Text)> boxes, string[] characters, Guid id)
+    {
+        var texts = new List<TryTextDto>();
+        if (boxes.Count == 0)
+        {
+            var line = tasks.RecognizeLine(session, bitmap, null, characters) ?? new OcrLine("", 0);
+            texts.Add(new TryTextDto(0, 0, 1, 1, line.Text, Math.Round(line.Confidence, 4)));
+        }
+        else
+        {
+            foreach (var (box, expected) in boxes)
+            {
+                var b = box.Clamped();
+                var line = tasks.RecognizeLine(session, bitmap, b, characters) ?? new OcrLine("", 0);
+                texts.Add(new TryTextDto(b.X, b.Y, b.Width, b.Height, line.Text, Math.Round(line.Confidence, 4), expected));
+            }
+        }
+        var read = texts.Where(t => t.Text.Length > 0).ToList();
+        return new TryImageResultDto(id, [], read.Count == 0 ? null : read.Min(t => t.Confidence), Texts: texts);
+    }
 
     private TryImageResultDto RunTask(
         Microsoft.ML.OnnxRuntime.InferenceSession session, ModelFormat format, SkiaSharp.SKBitmap bitmap,
