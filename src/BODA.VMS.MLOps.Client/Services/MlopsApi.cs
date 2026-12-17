@@ -164,10 +164,12 @@ public sealed class MlopsApi(HttpClient http)
         PostAsync<AddImagesRequest, object>($"/api/datasets/{datasetId}/images", new AddImagesRequest(imageIds, split));
     public Task<object> RemoveImagesAsync(Guid datasetId, Guid[] imageIds) =>
         PostAsync<DeleteImagesRequest, object>($"/api/datasets/{datasetId}/images/remove", new DeleteImagesRequest(imageIds));
-    public Task<object> SetSplitAsync(Guid datasetId, Guid[] imageIds, DatasetSplit split) =>
-        PostAsync<SetSplitRequest, object>($"/api/datasets/{datasetId}/split", new SetSplitRequest(imageIds, split));
-    public Task<Dictionary<string, int>> AutoSplitAsync(Guid datasetId, double train, double val) =>
-        PostAsync<AutoSplitRequest, Dictionary<string, int>>($"/api/datasets/{datasetId}/auto-split", new AutoSplitRequest(train, val));
+    /// <summary>고른 사진의 분할을 바꾼다. 판에 담겨 굳은 사진은 옮기지 않고 몇 장인지 돌려준다.</summary>
+    public Task<SetSplitResultDto> SetSplitAsync(Guid datasetId, Guid[] imageIds, DatasetSplit split) =>
+        PostAsync<SetSplitRequest, SetSplitResultDto>($"/api/datasets/{datasetId}/split", new SetSplitRequest(imageIds, split));
+    /// <summary>아직 굳지 않은 사진만 비율로 나눈다 (기본 학습 70 · 검증 15 · 시험 15).</summary>
+    public Task<AutoSplitResultDto> AutoSplitAsync(Guid datasetId) =>
+        PostAsync<AutoSplitRequest, AutoSplitResultDto>($"/api/datasets/{datasetId}/auto-split", new AutoSplitRequest());
 
     public Task<DatasetVersionDto> CreateSnapshotAsync(Guid datasetId, CreateSnapshotRequest req) =>
         PostAsync<CreateSnapshotRequest, DatasetVersionDto>($"/api/datasets/{datasetId}/versions", req);

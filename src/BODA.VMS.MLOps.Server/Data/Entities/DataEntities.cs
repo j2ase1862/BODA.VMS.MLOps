@@ -86,6 +86,22 @@ public class DatasetImage
 }
 
 /// <summary>
+/// 굳은 분할 — 사진이 그 데이터셋의 판(스냅샷)에 처음 담길 때 생기고, 그 뒤로 바뀌지 않는다 (규칙은 <c>Core.Domain.SplitLock</c>).
+/// <see cref="DatasetImage"/> 와 따로 두는 이유: 사진을 데이터셋에서 뺐다가 다시 담으면 그 행은 새로 생기는데,
+/// "이 사진으로 이미 학습했다" 는 사실은 그대로이기 때문이다. 판을 지워도 남긴다 — 그 판으로 학습한 모델이 남아 있을 수 있다.
+/// </summary>
+public class DatasetSplitLock
+{
+    public Guid DatasetId { get; set; }
+    public Guid ImageId { get; set; }
+    /// <summary>true = 시험으로 굳음 (학습·검증으로 옮길 수 없다), false = 학습·검증에 쓰임 (시험이 될 수 없다)</summary>
+    public bool HeldOut { get; set; }
+    /// <summary>처음 굳힌 판</summary>
+    public Guid DatasetVersionId { get; set; }
+    public DateTime LockedAt { get; set; }
+}
+
+/// <summary>
 /// 라벨 하나. 같은 이미지라도 데이터셋마다 클래스 집합이 다르므로 (데이터셋, 이미지) 범위로 붙는다.
 /// 좌표는 정규화 값이라 원본 해상도가 달라도 유효하다.
 /// </summary>

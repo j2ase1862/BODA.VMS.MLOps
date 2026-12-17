@@ -168,6 +168,30 @@ namespace BODA.VMS.MLOps.Server.Data.Migrations
                     b.ToTable("DatasetImages");
                 });
 
+            modelBuilder.Entity("BODA.VMS.MLOps.Server.Data.Entities.DatasetSplitLock", b =>
+                {
+                    b.Property<Guid>("DatasetId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("ImageId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("DatasetVersionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("HeldOut")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("LockedAt")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("DatasetId", "ImageId");
+
+                    b.HasIndex("ImageId");
+
+                    b.ToTable("DatasetSplitLocks");
+                });
+
             modelBuilder.Entity("BODA.VMS.MLOps.Server.Data.Entities.DatasetVersion", b =>
                 {
                     b.Property<Guid>("Id")

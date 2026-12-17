@@ -259,6 +259,15 @@ using (var scope = app.Services.CreateScope())
     app.Logger.LogInformation("스토리지 {Root} · 스크립트 {Count}개 ({ScriptsRoot})",
         scope.ServiceProvider.GetRequiredService<IOptions<MlopsOptions>>().Value.ResolvedStorageRoot(), manifest.Count, scripts.Root);
 
+    // 굳은 분할이 생기기 전에 뜬 판들의 쓰임을 굳힌다. 굳은 것이 하나도 없는 데이터셋만 보므로 두 번째부터는 할 일이 없다.
+    // 못 채워도 서버는 뜬다 — 그 데이터셋은 다음에 판을 뜰 때부터 굳는다.
+    try
+    {
+        int backfilled = await scope.ServiceProvider.GetRequiredService<DatasetSnapshotService>().BackfillSplitLocksAsync(CancellationToken.None);
+        if (backfilled > 0) app.Logger.LogInformation("이미 뜬 판에서 분할 {Count}장을 굳혔습니다", backfilled);
+    }
+    catch (Exception ex) { app.Logger.LogWarning(ex, "이미 뜬 판에서 분할을 굳히지 못했습니다"); }
+
     // 자체 계정 모드에서 표가 비어 있으면 첫 관리자를 만든다. 그러지 않으면 아무도 들어올 수 없다 —
     // 운영 웹이 없는 설치라 "운영 웹 Admin 이면 인정" 하는 부트스트랩 통로도 없다.
     if (localMode)

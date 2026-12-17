@@ -404,6 +404,8 @@ public sealed class ImagePoolService(
 
         var ids = images.Select(i => i.Id).ToList();
         db.DatasetImages.RemoveRange(db.DatasetImages.Where(m => ids.Contains(m.ImageId)));
+        // 판에 든 사진은 위에서 이미 걸러졌다 — 여기 온 사진의 굳은 분할은 지킬 판이 없다
+        db.DatasetSplitLocks.RemoveRange(db.DatasetSplitLocks.Where(l => ids.Contains(l.ImageId)));
         db.Annotations.RemoveRange(db.Annotations.Where(a => ids.Contains(a.ImageId)));
         db.ImageLabelStates.RemoveRange(db.ImageLabelStates.Where(s => ids.Contains(s.ImageId)));
         db.Images.RemoveRange(images);

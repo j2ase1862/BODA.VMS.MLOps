@@ -63,7 +63,7 @@ public static class DatasetEndpoints
             .RequireAuthorization(Policies.Engineer);
 
         g.MapPost("/{id:guid}/split", async (Guid id, SetSplitRequest req, DatasetService svc, ClaimsPrincipal p, CancellationToken ct) =>
-            Results.Ok(new { changed = await svc.SetSplitAsync(id, req.ImageIds, req.Split, CurrentUser.From(p), ct) }))
+            Results.Ok(await svc.SetSplitAsync(id, req.ImageIds, req.Split, CurrentUser.From(p), ct)))
             .RequireAuthorization(Policies.Labeler);
 
         g.MapPost("/{id:guid}/auto-split", async (Guid id, AutoSplitRequest req, DatasetService svc, ClaimsPrincipal p, CancellationToken ct) =>

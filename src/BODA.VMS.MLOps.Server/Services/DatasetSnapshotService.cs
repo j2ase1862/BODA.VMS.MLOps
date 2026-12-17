@@ -94,6 +94,27 @@ public sealed class DatasetSnapshotService(
                 : inProgress > 0 ? $"라벨을 마친 이미지가 없습니다. 작업 중인 {inProgress}장은 [저장하고 다음] 이나 [검토 승인] 으로 마쳐야 담깁니다."
                 : "라벨이 붙은 이미지가 없습니다.");
 
+        // 굳은 분할과 어긋난 사진이 있으면 뜨지 않는다. 화면과 API 는 그런 이동을 막으므로 여기 걸리는 것은
+        // 이 규칙이 생기기 전에 다시 나눈 데이터셋이다 — 지난 판에서 학습에 쓴 사진이 지금 시험으로 지정돼 있다.
+        // 그대로 뜨면 그 판의 시험 점수는 모델이 이미 본 사진으로 낸 것이 된다.
+        var entryIds = entries.Select(e => e.ImageId).ToArray();
+        var locks = await db.DatasetSplitLocks.Where(l => l.DatasetId == datasetId && entryIds.Contains(l.ImageId))
+            .ToDictionaryAsync(l => l.ImageId, l => l.HeldOut, ct);
+        int learnedAsTest = 0, heldAsLearn = 0;
+        foreach (var e in entries)
+        {
+            if (!locks.TryGetValue(e.ImageId, out var held)) continue;
+            bool test = SplitLock.HeldOutFor(Enum.Parse<DatasetSplit>(e.Split, ignoreCase: true));
+            if (test && !held) learnedAsTest++;
+            else if (!test && held) heldAsLearn++;
+        }
+        if (learnedAsTest + heldAsLearn > 0)
+            throw ApiException.Conflict(ErrorCodes.Validation,
+                "분할이 지난 판과 어긋나 판을 뜰 수 없습니다. " +
+                (learnedAsTest > 0 ? $"지난 판에서 학습·검증에 쓴 사진 {learnedAsTest}장이 시험으로 지정돼 있습니다 — 그 사진으로 채점하면 점수가 부풀려집니다. " : "") +
+                (heldAsLearn > 0 ? $"지난 판에서 시험이던 사진 {heldAsLearn}장이 학습·검증으로 지정돼 있습니다 — 지난 평가와 견줄 수 없게 됩니다. " : "") +
+                "데이터셋 화면에서 그 사진들을 고른 뒤 [분할 지정] 으로 되돌리세요.");
+
         var format = DatasetExportWriter.DefaultFormat(dataset.TaskType);
         var manifest = new ManifestFile(dataset.Name, dataset.TaskType, classes, format, Now, entries.ToArray());
         var json = JsonSerializer.Serialize(manifest, MlopsJson.Options);
@@ -121,10 +142,82 @@ public sealed class DatasetSnapshotService(
         await storage.SaveAsync(version.ManifestKey, new MemoryStream(Encoding.UTF8.GetBytes(json)), ct);
 
         db.DatasetVersions.Add(version);
+        // 이 판에 처음 담긴 사진의 쓰임을 굳힌다 — 이 순간부터 그 사진은 "모델이 본 사진" 이거나 "채점에 쓸 사진" 이다
+        int lockedNow = 0;
+        foreach (var e in entries)
+        {
+            if (locks.ContainsKey(e.ImageId)) continue;
+            db.DatasetSplitLocks.Add(new DatasetSplitLock
+            {
+                DatasetId = datasetId, ImageId = e.ImageId, DatasetVersionId = version.Id, LockedAt = Now,
+                HeldOut = SplitLock.HeldOutFor(Enum.Parse<DatasetSplit>(e.Split, ignoreCase: true)),
+            });
+            lockedNow++;
+        }
         audit.Record(AuditService.Dataset, "VersionCreated", user.Name, version.Id.ToString(),
-            new { datasetId, version.Name, version.ManifestHash, version.ImageCount, version.AnnotationCount, reviewedOnly });
+            new { datasetId, version.Name, version.ManifestHash, version.ImageCount, version.AnnotationCount, reviewedOnly, lockedNow });
         await db.SaveChangesAsync(ct);
         return version;
+    }
+
+    /// <summary>
+    /// 굳은 분할이 생기기 전에 뜬 판들을 읽어 그 쓰임을 굳힌다 — 서버가 뜰 때 한 번 (굳은 것이 하나도 없는 데이터셋만).
+    ///
+    /// <para>판을 오래된 것부터 본다. 어느 판에서든 학습·검증으로 쓰인 사진은 "학습에 쓴 사진" 이고, 담긴 판마다 시험이던
+    /// 사진만 "시험" 으로 굳는다. 지난 판에서 학습에 쓰고 나중 판에서 시험이 된 사진은 학습 쪽으로 굳는다 —
+    /// 그 사진으로는 더 채점할 수 없다. 그런 사진이 지금도 시험으로 지정돼 있으면 다음에 판을 뜰 때 이유와 함께 막힌다.</para>
+    /// </summary>
+    public async Task<int> BackfillSplitLocksAsync(CancellationToken ct)
+    {
+        var datasetIds = await db.DatasetVersions.AsNoTracking()
+            .Where(v => v.Source == DatasetVersionSource.Snapshot && v.DatasetId != null && v.ManifestKey != null)
+            .Select(v => v.DatasetId!.Value).Distinct().ToListAsync(ct);
+        var alreadyLocked = (await db.DatasetSplitLocks.AsNoTracking().Select(l => l.DatasetId).Distinct().ToListAsync(ct)).ToHashSet();
+
+        int total = 0;
+        foreach (var datasetId in datasetIds.Where(id => !alreadyLocked.Contains(id)))
+        {
+            var versions = await db.DatasetVersions.AsNoTracking()
+                .Where(v => v.DatasetId == datasetId && v.Source == DatasetVersionSource.Snapshot && v.ManifestKey != null)
+                .OrderBy(v => v.CreatedAt).ToListAsync(ct);
+
+            var found = new Dictionary<Guid, DatasetSplitLock>();
+            foreach (var version in versions)
+            {
+                if (!storage.Exists(version.ManifestKey!)) continue;
+                ManifestFile? manifest;
+                try
+                {
+                    using var reader = new StreamReader(storage.OpenRead(version.ManifestKey!));
+                    manifest = JsonSerializer.Deserialize<ManifestFile>(await reader.ReadToEndAsync(ct), MlopsJson.Options);
+                }
+                catch (Exception ex) when (ex is JsonException or IOException)
+                {
+                    logger.LogWarning(ex, "굳은 분할 채우기: 판 {Version} 의 매니페스트를 읽지 못해 건너뜁니다", version.Id);
+                    continue;
+                }
+                foreach (var entry in manifest?.Images ?? [])
+                {
+                    bool held = Enum.TryParse<DatasetSplit>(entry.Split, ignoreCase: true, out var split) && SplitLock.HeldOutFor(split);
+                    if (found.TryGetValue(entry.ImageId, out var existing))
+                    {
+                        if (!held) existing.HeldOut = false;   // 한 번이라도 학습에 쓰였으면 시험이 될 수 없다
+                        continue;
+                    }
+                    found[entry.ImageId] = new DatasetSplitLock
+                    {
+                        DatasetId = datasetId, ImageId = entry.ImageId, HeldOut = held,
+                        DatasetVersionId = version.Id, LockedAt = version.CreatedAt,
+                    };
+                }
+            }
+            db.DatasetSplitLocks.AddRange(found.Values);
+            total += found.Count;
+            logger.LogInformation("굳은 분할 채우기: 데이터셋 {Dataset} — 판 {Versions}개에서 {Count}장 (시험 {Held}장)",
+                datasetId, versions.Count, found.Count, found.Values.Count(l => l.HeldOut));
+        }
+        if (total > 0) await db.SaveChangesAsync(ct);
+        return total;
     }
 
     /// <summary>
