@@ -205,9 +205,16 @@ Blazor 화면은 모두 `Shared/ClassPalette.cs` 를 쓰고, 캔버스(`label-ca
 지표는 축소본(긴 변 2048) 기준이라 원본 해상도가 다른 사진끼리 견주면 안 됩니다.
 이 값이 생기기 전에 올라온 이미지는 null 이고, 0 으로 채우지 마세요 — "가장 흐린 사진" 으로 보입니다.
 
-**사전 라벨링과 모델 돌려 보기는 검출만 지원합니다.** 둘 다 `DetectionInference` 하나로 YOLO·D-FINE 만 돌립니다.
-분류·이상탐지·OCR 을 넣으려면 각 규약의 후처리와 그것을 확인할 실제 모델이 함께 필요합니다.
+**사전 라벨링은 검출만, 모델 돌려 보기는 YOLO 분할을 뺀 전부를 지원합니다.** 사전 라벨링·새 사진 훑기는 `DetectionInference` 하나로
+YOLO·D-FINE 만 돌리고, 돌려 보기는 거기에 분류·이상탐지·RF-DETR 분할·PP-OCR 인식(`TaskInference`)이 더해집니다.
+유형을 넓히려면 그 규약의 후처리와 그것을 확인할 실제 모델이 함께 필요합니다.
 확인하지 못한 후처리는 "그럴듯한" 라벨을 만들고, 사람이 검토로 승인하면 다음 학습 데이터가 오염됩니다.
+**OCR 은 글자 줄 하나를 읽는 인식 모델입니다.** 읽을 자리는 모델이 정하지 않습니다 — 라인에서는 검사 도구의 ROI 가,
+돌려 보기에서는 그 데이터셋의 글자 상자가 정합니다. 그래서 돌려 보기는 사진을 고른 데이터셋을 함께 받아 상자마다 읽고 라벨과 견줍니다.
+규약(`Core/Inference/OcrRecognition.cs`)은 VMS `PaddleOcrOnnxEngine.RecognizeText` 그대로입니다 — 높이 48 · `(x/255−0.5)/0.5` ·
+세로가 1.5배 넘으면 반시계 90° · 출력은 이미 확률(softmax 를 한 번 더 걸지 마세요) · 칸 0 은 blank, 사전은 모델 metadata `character`.
+사전이 없는 모델은 다른 사전으로 짐작해 읽지 말고 거절하세요. 실제 모델로는 `PpOcrTryInferenceTests` 가
+학습 스크립트의 ONNX 검증(`onnx_val_line_acc`)과 같은 답인지 봅니다.
 **전처리는 규약마다 다르고 런타임(VMS)을 따릅니다.** YOLO 는 레터박스(`LetterBox` 가 배율·여백과 되돌리기를 한 곳에서 정함),
 D-FINE 은 늘려 맞추는 리사이즈 + `orig_target_sizes`(h, w, int64) 입력이고 상자는 원본 픽셀 xyxy 입니다(VMS `DFineOnnxEngine`).
 D-FINE 에 크기 입력을 빠뜨린 동안 사전 라벨링이 D-FINE 모델에서 모든 사진을 건너뛰었습니다 — 추론 시험이 YOLO 모델로만

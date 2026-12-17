@@ -46,6 +46,14 @@ public static class OnnxStubs
     public const string PpOcrRecStub =
         "CAg60wEKhgESD3NvZnRtYXhfMC50bXBfMCIIQ29uc3RhbnQqaQoFdmFsdWUqXQgBCAQIBRABQgF2SlAAAIA/AAAAAAAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAAAAAKABBBIEc3R1YlobCgF4EhYKFAgBEhAKAggBCgIIAwoCCDAKAgggYiUKD3NvZnRtYXhfMC50bXBfMBISChAIARIMCgIIAQoCCAQKAggFQgQKABAOchUKDG1vZGVsX2Zvcm1hdBIFcHBvY3JyEQoKcHBvY3JfdGFzaxIDcmVjchwKCWNoYXJhY3RlchIPWyJBIiwgIkIiLCAiMSJdchYKDnVzZV9zcGFjZV9jaGFyEgR0cnVl";
 
+    /// <summary>
+    /// PP-OCR 인식 — 글자를 내는 스텁: x[1,3,48,W] → softmax_0.tmp_0[1,6,5]. 칸은 blank · A · B · 1 · 공백이고
+    /// 시간축은 A(0.9) A(0.8, 같은 칸 반복) blank B(0.7) 공백(0.6) 1(1.0) → 읽으면 "AB 1", 신뢰도 (0.9+0.7+0.6+1.0)/4 = 0.8.
+    /// 메타는 <see cref="PpOcrRecStub"/> 과 같다. (만든 법: onnx.helper 로 Constant 한 개짜리 그래프)
+    /// </summary>
+    public const string PpOcrRecReadsStub =
+        "CAg6/gEKsAESD3NvZnRtYXhfMC50bXBfMCIIQ29uc3RhbnQqkgEKBXZhbHVlKoUBCAEIBggFEAFCAXZKeAAAAABmZmY/zczMPQAAAAAAAAAAAAAAAM3MTD/NzEw+AAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMzMzP5qZmT4AAAAAzczMPgAAAAAAAAAAAAAAAJqZGT8AAAAAAAAAAAAAAAAAAIA/AAAAAKABBBIEc3R1YlocCgF4EhcKFQgBEhEKAggBCgIIAwoCCDAKAxIBV2IlCg9zb2Z0bWF4XzAudG1wXzASEgoQCAESDAoCCAEKAggGCgIIBUIECgAQDXIVCgxtb2RlbF9mb3JtYXQSBXBwb2NychEKCnBwb2NyX3Rhc2sSA3JlY3IcCgljaGFyYWN0ZXISD1siQSIsICJCIiwgIjEiXXIWCg51c2Vfc3BhY2VfY2hhchIEdHJ1ZQ==";
+
     public static byte[] Bytes(string base64) => Convert.FromBase64String(base64);
 
     public sealed class TempOnnx : IDisposable
