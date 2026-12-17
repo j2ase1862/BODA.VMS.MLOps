@@ -1,6 +1,8 @@
 using BODA.VMS.MLOps.Contracts.Datasets;
 using BODA.VMS.MLOps.Contracts.Models;
 using BODA.VMS.MLOps.Core.Domain;
+using BODA.VMS.MLOps.Core.Evaluation;
+using BODA.VMS.MLOps.Core.Labeling;
 using MudBlazor;
 
 namespace BODA.VMS.MLOps.Client.Shared;
@@ -73,6 +75,44 @@ public static class EvaluationView
             $"position:absolute; left:{x * 100:0.###}%; top:{y * 100:0.###}%; width:{w * 100:0.###}%; height:{h * 100:0.###}%; ") +
           $"border:2px solid var(--mud-palette-{(item.Correct ? "success" : "error")}); box-sizing:border-box; pointer-events:none"
         : "display:none";
+
+    // ───────────── 검출 ─────────────
+
+    /// <summary>서버가 남긴 상자를 채점 식(<see cref="DetectionMetrics"/>)이 받는 꼴로 — 화면이 문턱을 움직여 다시 셀 때 쓴다</summary>
+    public static List<EvalImage> ToEvalImages(EvaluationResultDto result) =>
+        (result.Images ?? []).Select(i => new EvalImage(i.ImageId,
+            i.Truth.Select(b => new EvalBox(b.ClassName, new NormBox(b.X, b.Y, b.W, b.H))).ToList(),
+            i.Found.Select(b => new EvalBox(b.ClassName, new NormBox(b.X, b.Y, b.W, b.H), b.Score ?? 0)).ToList())).ToList();
+
+    /// <summary>사진 한 장의 결과를 한 줄로 — 놓침이 먼저 (불량 검출이라면 고객에게 나가는 쪽이다)</summary>
+    public static string DetectionCaption(DetectionImageResult r)
+    {
+        if (r.Missed == 0 && r.False == 0) return r.Matched == 0 ? "물체 없음 · 검출 없음" : $"모두 맞음 ({r.Matched}개)";
+        var parts = new List<string>();
+        if (r.Missed > 0) parts.Add($"놓침 {r.Missed}");
+        if (r.False > 0) parts.Add($"헛검출 {r.False}");
+        return string.Join(" · ", parts) + $" (맞음 {r.Matched})";
+    }
+
+    /// <summary>상자의 뜻 — 맞은 검출(초록) · 헛검출(빨강) · 놓친 정답(주황 점선)</summary>
+    public enum BoxKind { Matched, False, Missed }
+
+    private static string Tone(BoxKind kind) => kind switch { BoxKind.Matched => "success", BoxKind.False => "error", _ => "warning" };
+
+    public static string DetectionBoxStyle(EvaluationBoxDto b, BoxKind kind) =>
+        FormattableString.Invariant(
+            $"position:absolute; left:{b.X * 100:0.###}%; top:{b.Y * 100:0.###}%; width:{b.W * 100:0.###}%; height:{b.H * 100:0.###}%; ") +
+        $"border:2px {(kind == BoxKind.Missed ? "dashed" : "solid")} var(--mud-palette-{Tone(kind)}); box-sizing:border-box; pointer-events:none";
+
+    public static string DetectionTagStyle(BoxKind kind) =>
+        $"position:absolute; left:-2px; top:-20px; line-height:18px; padding:0 4px; font-size:12px; white-space:nowrap; color:#fff; background:var(--mud-palette-{Tone(kind)})";
+
+    public static string DetectionTagText(EvaluationBoxDto b, BoxKind kind) => kind switch
+    {
+        BoxKind.Missed => $"놓침: {b.ClassName}",
+        BoxKind.False => $"헛검출: {b.ClassName} {b.Score:0.00}",
+        _ => $"{b.ClassName} {b.Score:0.00}",
+    };
 
     /// <summary>채점한 것 하나를 한 줄로 — 분류: "정답 defect → 모델 good (0.67)", OCR: "정답 AB 7 → 읽음 AB 1 (80%)"</summary>
     public static string ItemText(EvaluationItemDto item, TaskType task) => task == TaskType.Ocr

@@ -152,6 +152,60 @@ public class EvaluationApiTests : IClassFixture<MlopsApiFactory>
     }
 
     [Fact]
+    public async Task 검출은_판에_굳은_상자와_짝을_지어_놓침과_헛검출을_센다()
+    {
+        // 스텁은 어떤 사진에도 같은 상자를 낸다. 먼저 한 번 돌려 그 상자를 알아내고, 그것으로 정답을 만들어 채점이 맞는지 본다.
+        var eng = await _f.EngineerAsync();
+        string[] classes = ["good", "defect"];
+        var version = await VersionAsync(eng, OnnxStubs.DeployWithMeta, TaskType.Detection, classes);
+        version.Format.Should().Be(ModelFormat.DFine);
+        var ids = await ModelTryTests.UploadImagesAsync(eng, 3, seed: 9950);
+
+        async Task<EvaluationDetailDto> RunAsync(Func<Guid, Task> label)
+        {
+            var dataset = await DatasetAsync(eng, TaskType.Detection, classes);
+            await eng.PostAsJsonAsync($"/api/datasets/{dataset.Id}/images", new AddImagesRequest(ids, DatasetSplit.Test), Json);
+            await label(dataset.Id);
+            // 라벨이 없는 사진도 담는다 (배경 샘플) — 거기서 나온 상자는 전부 헛검출이어야 한다
+            var res = await eng.PostAsJsonAsync($"/api/datasets/{dataset.Id}/versions", new CreateSnapshotRequest(IncludeUnlabeled: true), Json);
+            res.StatusCode.Should().Be(HttpStatusCode.Created, await res.Content.ReadAsStringAsync());
+            var detail = await EvaluateAsync(eng, version.Id, (await res.Content.ReadFromJsonAsync<DatasetVersionDto>(Json))!.Id);
+            detail.Run.State.Should().Be(EvaluationState.Succeeded, detail.Run.Error);
+            return detail;
+        }
+
+        // 1) 정답 하나를 모델이 아무것도 내지 않는 구석에 둔다 — 그 하나는 놓침, 모델 상자는 전부 헛검출
+        var first = await RunAsync(ds => LabelAsync(eng, ds, ids[0], new AnnotationDto(AnnotationShape.Box, "good", 0.97, 0.97, 0.02, 0.02)));
+        var result = first.Result!;
+        (result.Confidence, result.ScoreFloor, result.NmsIou).Should().Be((0.25, 0.05, 0.45));
+        result.Images.Should().HaveCount(3);
+        result.Images!.SelectMany(i => i.Found).Should().OnlyContain(b => b.Score >= 0.05 && b.X >= 0 && b.X + b.W <= 1.0001);
+        var stub = result.Images!.First(i => i.ImageId == ids[0]).Found.Where(b => b.Score >= 0.25).ToList();
+        stub.Should().NotBeEmpty("스텁이 문턱 위의 상자를 내야 이 시험이 뜻이 있다");
+        int k = stub.Count;
+        (first.Run.Metrics["objects"], first.Run.Metrics["missed"], first.Run.Metrics["false"]).Should().Be((1d, 1d, 3d * k));
+        (first.Run.Metrics["imagesWithMiss"], first.Run.Metrics["imagesWithFalse"], first.Run.Metrics["recall"]).Should().Be((1d, 3d, 0d));
+        first.Run.Metrics["mAP50"].Should().Be(0);
+        first.Run.Headline.Should().Contain("물체 1개 중 놓침 1개").And.Contain($"헛검출 {3 * k}개");
+        result.Images![0].ImageId.Should().Be(ids[0], "놓친 것이 있는 사진이 맨 앞");
+        result.Images[0].Truth.Should().ContainSingle().Which.Score.Should().BeNull("정답 상자에는 점수가 없다");
+
+        // 2) 모델이 낸 그대로를 정답으로 — 첫 장은 전부 맞고, 둘째 장은 상자 하나의 클래스만 바꾼다, 셋째 장은 정답 없음
+        AnnotationDto Box(EvaluationBoxDto b, string? cls = null) => new(AnnotationShape.Box, cls ?? b.ClassName, b.X, b.Y, b.W, b.H);
+        string Other(string cls) => cls == "good" ? "defect" : "good";
+        var second = await RunAsync(async ds =>
+        {
+            await LabelAsync(eng, ds, ids[0], stub.Select(b => Box(b)).ToArray());
+            await LabelAsync(eng, ds, ids[1], stub.Select((b, i) => Box(b, i == 0 ? Other(b.ClassName) : null)).ToArray());
+        });
+        (second.Run.Metrics["objects"], second.Run.Metrics["missed"], second.Run.Metrics["false"]).Should().Be((2d * k, 1d, 1d + k),
+            "클래스가 틀리면 자리가 맞아도 정답은 놓침 · 상자는 헛검출이고, 정답 없는 사진의 상자는 전부 헛검출이다");
+        second.Run.Metrics["recall"].Should().BeApproximately((2d * k - 1) / (2 * k), 1e-9);
+        second.Run.Metrics["meanIou"].Should().BeGreaterThan(0.99);
+        second.Run.Metrics.Should().ContainKey("mAP50");
+    }
+
+    [Fact]
     public async Task 채점할_수_없는_요청은_이유를_말하며_거절한다()
     {
         var eng = await _f.EngineerAsync();

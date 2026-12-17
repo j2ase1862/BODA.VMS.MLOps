@@ -39,13 +39,27 @@ public sealed record EvaluationItemDto(
     Guid ImageId, string Expected, string Predicted, double Score, bool Correct,
     double? X = null, double? Y = null, double? W = null, double? H = null);
 
-/// <param name="Classes">분류: 혼동 행렬의 행·열 순서</param>
+/// <summary>상자 하나 (0~1 정규화). 정답 상자는 <paramref name="Score"/> 가 null.</summary>
+public sealed record EvaluationBoxDto(string ClassName, double X, double Y, double W, double H, double? Score = null);
+
+/// <summary>
+/// 검출 — 사진 한 장의 정답 상자와 모델이 낸 상자. 모델 상자는 바닥 점수까지 담는다:
+/// 놓침 · 헛검출은 신뢰도 문턱에 따라 달라지므로 화면이 문턱을 움직여 가며 같은 식(<c>DetectionMetrics</c>)으로 다시 센다.
+/// </summary>
+public sealed record EvaluationImageDto(Guid ImageId, IReadOnlyList<EvaluationBoxDto> Truth, IReadOnlyList<EvaluationBoxDto> Found);
+
+/// <param name="Classes">분류: 혼동 행렬의 행·열 순서. 검출: 모델의 클래스</param>
 /// <param name="Confusion">분류: <c>[정답][예측]</c> 장수</param>
-/// <param name="Items">채점한 것들 — 틀린 것이 앞에 온다 (그 안에서는 모델이 확신한 순: 확신하고 틀린 것이 가장 위험하다)</param>
+/// <param name="Items">채점한 것들 — 틀린 것이 앞에 온다 (그 안에서는 모델이 확신한 순: 확신하고 틀린 것이 가장 위험하다). 검출은 비어 있다</param>
+/// <param name="Images">검출: 사진마다의 정답 · 모델 상자</param>
+/// <param name="Confidence">검출: 대표 숫자를 낸 신뢰도 문턱 (라인 검사 도구의 기본값)</param>
+/// <param name="ScoreFloor">검출: 모델 상자를 담은 바닥 점수 — 화면의 문턱은 이보다 내려가지 못한다</param>
+/// <param name="NmsIou">검출: 겹친 상자를 거른 문턱 (라인 검사 도구의 기본값)</param>
 public sealed record EvaluationResultDto(
     IReadOnlyList<EvaluationItemDto> Items,
     string[]? Classes = null, int[][]? Confusion = null, IReadOnlyList<EvaluationClassStatDto>? PerClass = null,
-    IReadOnlyList<EvaluationCharPairDto>? CharPairs = null);
+    IReadOnlyList<EvaluationCharPairDto>? CharPairs = null,
+    IReadOnlyList<EvaluationImageDto>? Images = null, double? Confidence = null, double? ScoreFloor = null, double? NmsIou = null);
 
 public sealed record EvaluationDetailDto(EvaluationDto Run, EvaluationResultDto? Result);
 
@@ -59,6 +73,7 @@ public static class EvaluationSupport
     {
         TaskType.Classification => format == ModelFormat.Classifier,
         TaskType.Ocr => format == ModelFormat.PpOcr,
+        TaskType.Detection => format is ModelFormat.Yolo or ModelFormat.DFine,
         _ => false,
     };
 }

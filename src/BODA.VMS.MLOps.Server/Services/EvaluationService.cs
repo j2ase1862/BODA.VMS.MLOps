@@ -92,7 +92,7 @@ public sealed class EvaluationService(
 
         if (!EvaluationSupport.Supports(version.Model.TaskType, version.Format))
             throw ApiException.BadRequest(ErrorCodes.Validation,
-                $"이 모델은 아직 평가할 수 없습니다 ({version.Model.TaskType} · {version.Format}). 지금은 분류와 OCR(PP-OCR 인식)을 지원합니다.");
+                $"이 모델은 아직 평가할 수 없습니다 ({version.Model.TaskType} · {version.Format}). 지금은 검출(YOLO · D-FINE) · 분류 · OCR(PP-OCR 인식)을 지원합니다.");
         if (dataset.TaskType != version.Model.TaskType)
             throw ApiException.BadRequest(ErrorCodes.TaskTypeMismatch,
                 $"데이터셋 버전은 {dataset.TaskType} 인데 모델은 {version.Model.TaskType} 입니다.");
@@ -201,6 +201,7 @@ public sealed class EvaluationService(
             {
                 ModelFormat.Classifier => await ClassifyAsync(run, version, items, images, ct),
                 ModelFormat.PpOcr => await ReadAsync(run, version, items, images, ct),
+                ModelFormat.Yolo or ModelFormat.DFine => await DetectAsync(run, version, items, images, ct),
                 _ => throw new NotSupportedException($"{version.Format} 은(는) 아직 평가하지 않습니다."),
             };
 
@@ -315,6 +316,65 @@ public sealed class EvaluationService(
         string headline = $"줄 정확도 {report.LineAccuracy:P1} ({report.Correct}/{report.Lines}줄) · 글자 오류율 {report.CharErrorRate:P2}";
         return (metrics, headline, new EvaluationResultDto(
             Order(scored), CharPairs: report.Confusions.Select(c => new EvaluationCharPairDto(c.Expected, c.Read, c.Count)).ToList()));
+    }
+
+    /// <summary>검출의 대표 숫자를 내는 신뢰도 문턱 — 라인 검사 도구(VMS)의 기본값</summary>
+    public const double DetectionConfidence = 0.25;
+
+    /// <summary>모델 상자를 담는 바닥 점수. 이 아래는 AP 에도 화면의 문턱에도 쓰지 않는다 (돌려 보기와 같은 바닥).</summary>
+    public const double DetectionScoreFloor = ModelTryService.ScoreFloor;
+
+    /// <summary>
+    /// 검출 — 사진마다 모델을 돌려 바닥 점수까지의 상자를 얻고(라인과 같은 NMS), 판에 굳은 상자와 짝을 짓는다.
+    /// 정답이 없는 사진(배경 샘플)도 채점한다: 거기서 나온 상자는 전부 헛검출이다.
+    /// 놓침 · 헛검출은 문턱에 따라 달라지므로 상자를 그대로 남겨 화면이 문턱을 움직여 다시 세게 한다 —
+    /// 대표 숫자는 라인 검사 도구의 기본 문턱에서 낸다.
+    /// </summary>
+    private async Task<(Dictionary<string, double>, string, EvaluationResultDto)> DetectAsync(
+        EvaluationRun run, ModelVersion version, List<DatasetSnapshotService.SnapshotItem> items, Dictionary<Guid, Image> images, CancellationToken ct)
+    {
+        var classes = Mapping.Json(version.ClassesJson, Array.Empty<string>());
+        using var session = inference.Open(version);
+        int inputSize = DetectionInference.InputSizeOf(version);
+        var scored = new List<EvalImage>(items.Count);
+
+        int done = 0;
+        foreach (var item in items)
+        {
+            await ProgressAsync(run, done++, ct);
+            var truth = item.Labels.Select(l => (l.ClassName, Box: l.BoundingBox())).Where(l => l.Box is not null)
+                .Select(l => new EvalBox(l.ClassName, l.Box!.Value)).ToList();
+            var found = await inference.InferAsync(session, version.Format, Required(images, item.ImageId), inputSize,
+                DetectionScoreFloor, DetectionPostProcess.DefaultIouThreshold, ct);
+            scored.Add(new EvalImage(item.ImageId, truth, found.Select(d => new EvalBox(
+                d.ClassIndex >= 0 && d.ClassIndex < classes.Length ? classes[d.ClassIndex] : $"#{d.ClassIndex}", d.Box, d.Score)).ToList()));
+        }
+
+        var report = DetectionMetrics.Build(classes, scored, DetectionConfidence);
+        if (report.Truth == 0) throw new InvalidOperationException("이 분할에 상자 라벨이 하나도 없습니다 — 놓친 것을 셀 정답이 없습니다.");
+
+        var metrics = new Dictionary<string, double>
+        {
+            ["confidence"] = report.Confidence, ["images"] = scored.Count, ["objects"] = report.Truth,
+            ["missed"] = report.Missed, ["false"] = report.False, ["recall"] = report.Recall ?? 0,
+            ["imagesWithMiss"] = report.ImagesWithMiss, ["imagesWithFalse"] = report.ImagesWithFalse,
+        };
+        if (report.Precision is { } precision) metrics["precision"] = precision;
+        if (report.MeanAveragePrecision is { } map) metrics["mAP50"] = map;
+        if (report.MeanIou is { } iou) metrics["meanIou"] = iou;
+        foreach (var c in report.PerClass.Where(c => c.Recall is not null)) metrics[$"recall:{c.Name}"] = c.Recall!.Value;
+
+        string headline = $"물체 {report.Truth}개 중 놓침 {report.Missed}개 · 헛검출 {report.False}개 (신뢰도 {report.Confidence:0.00})" +
+                          (report.MeanAveragePrecision is { } m ? $" · mAP50 {m:0.000}" : "");
+        static EvaluationBoxDto Dto(EvalBox b, bool truth) =>
+            new(b.ClassName, Math.Round(b.Box.X, 5), Math.Round(b.Box.Y, 5), Math.Round(b.Box.Width, 5), Math.Round(b.Box.Height, 5),
+                truth ? null : Math.Round(b.Score, 4));
+        // 놓친 것이 있는 사진이 앞에, 그다음 헛검출이 있는 사진 — 화면은 문턱을 움직이면 다시 늘어놓는다
+        var order = report.Images.Select((r, i) => (r, i)).OrderByDescending(t => t.r.Missed).ThenByDescending(t => t.r.False).Select(t => t.i);
+        return (metrics, headline, new EvaluationResultDto([], Classes: classes,
+            Images: order.Select(i => new EvaluationImageDto(scored[i].ImageId,
+                scored[i].Truth.Select(b => Dto(b, true)).ToList(), scored[i].Found.Select(b => Dto(b, false)).ToList())).ToList(),
+            Confidence: DetectionConfidence, ScoreFloor: DetectionScoreFloor, NmsIou: DetectionPostProcess.DefaultIouThreshold));
     }
 
     /// <summary>틀린 것이 앞에, 그 안에서는 모델이 확신한 순 — 확신하고 틀린 것이 문턱으로도 걸러지지 않아 가장 위험하다</summary>

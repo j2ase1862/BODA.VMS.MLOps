@@ -108,4 +108,112 @@ public class EvaluationAgainstLineTests(MlopsApiFactory f, ITestOutputHelper out
         worst.Should().BeLessThan(0.005, "전처리가 라인과 같으면 신뢰도도 같다");
         detail.Run.Metrics["accuracy"].Should().Be(1, "GS 기대 결과: 22장 모두 정답 클래스와 일치");
     }
+
+    /// <summary>
+    /// 검출 — GS 시험자료의 D-FINE 모델(T · Y 피팅, 실촬영 12장: 물체 36개 + 대상 없는 2장).
+    /// VMS 의 Fitting Detection 도구가 낸 상자(<c>expected_results.csv</c>: 클래스 · 신뢰도 · [x,y,폭,높이] 픽셀)와
+    /// 평가가 남긴 상자를 하나하나 견주고, 사람이 그린 정답(<c>ground_truth.csv</c>)으로 채점한 결과가 README 의 기대와 같은지 본다.
+    /// <code>
+    /// set MLOPS_TEST_GS_DETECTION=D:\GS_TestData\DeepLearning\Detection
+    /// </code>
+    /// </summary>
+    [Fact]
+    public async Task Detection_evaluation_agrees_with_the_line_runtime_box_by_box()
+    {
+        var root = Environment.GetEnvironmentVariable("MLOPS_TEST_GS_DETECTION");
+        if (string.IsNullOrEmpty(root) || !File.Exists(Path.Combine(root, "expected", "expected_results.csv"))) return;
+        const int width = 2448, height = 2048;
+        const double lineConfidence = 0.5;   // 레시피의 Confidence Threshold
+
+        var truth = Rows(Path.Combine(root, "expected", "ground_truth.csv")).Select(l => l.Split(',')).Where(p => p.Length >= 8 && p[3].Length > 0)
+            .GroupBy(p => p[0]).ToDictionary(g => g.Key, g => g.Select(p => (Class: p[3],
+                X: double.Parse(p[4]), Y: double.Parse(p[5]), W: double.Parse(p[6]), H: double.Parse(p[7]))).ToList());
+        var line = Rows(Path.Combine(root, "expected", "expected_results.csv")).ToDictionary(
+            l => l.Split(',')[1],
+            l => Regex.Matches(l, @"(\w+) ([\d.]+) \[(\d+),(\d+),(\d+),(\d+)\]").Select(m => (Class: m.Groups[1].Value,
+                Score: double.Parse(m.Groups[2].Value), X: int.Parse(m.Groups[3].Value), Y: int.Parse(m.Groups[4].Value),
+                W: int.Parse(m.Groups[5].Value), H: int.Parse(m.Groups[6].Value))).ToList());
+        var files = Directory.GetFiles(Path.Combine(root, "images"), "*.png").Select(Path.GetFileName).OfType<string>().Order().ToList();
+        string[] classes = ["T", "Y"];
+
+        var eng = await f.EngineerAsync();
+        var model = await CreateModelAsync(eng, $"gs-det-{Guid.NewGuid():N}"[..16], TaskType.Detection, classes);
+        var upload = await UploadVersionAsync(eng, model.Id, await File.ReadAllBytesAsync(Directory.GetFiles(Path.Combine(root, "models"), "*.onnx").Single()));
+        upload.StatusCode.Should().Be(HttpStatusCode.Created, await upload.Content.ReadAsStringAsync());
+        var version = (await upload.Content.ReadFromJsonAsync<ModelVersionDto>(Json))!;
+        version.Format.Should().Be(ModelFormat.DFine);
+        version.Classes.Should().Equal(classes);
+
+        var dataset = (await (await eng.PostAsJsonAsync("/api/datasets",
+            new CreateDatasetRequest($"gs-det-{Guid.NewGuid():N}"[..16], TaskType.Detection, classes), Json))
+            .Content.ReadFromJsonAsync<DatasetDto>(Json))!;
+        var fileOf = new Dictionary<Guid, string>();
+        foreach (var chunk in files.Chunk(4))
+        {
+            using var form = new MultipartFormDataContent();
+            foreach (var name in chunk)
+            {
+                var part = new ByteArrayContent(await File.ReadAllBytesAsync(Path.Combine(root, "images", name)));
+                part.Headers.ContentType = new MediaTypeHeaderValue("image/png");
+                form.Add(part, "files", name);
+            }
+            var batch = (await (await eng.PostAsync("/api/images", form)).Content.ReadFromJsonAsync<ImageUploadBatchDto>(Json))!;
+            foreach (var r in batch.Results) fileOf[r.Image.Id] = r.Image.FileName;
+        }
+        fileOf.Should().HaveCount(files.Count);
+        await eng.PostAsJsonAsync($"/api/datasets/{dataset.Id}/images", new AddImagesRequest(fileOf.Keys.ToArray(), DatasetSplit.Test), Json);
+        foreach (var (id, name) in fileOf)
+            if (truth.TryGetValue(name, out var boxes))
+                (await eng.PutAsJsonAsync($"/api/datasets/{dataset.Id}/images/{id}/labels", new SaveLabelsRequest(
+                    boxes.Select(b => new AnnotationDto(AnnotationShape.Box, b.Class, b.X / width, b.Y / height, b.W / width, b.H / height)).ToArray(),
+                    true), Json)).EnsureSuccessStatusCode();
+        // 대상 없는 2장은 라벨 없이 담는다 — 거기서 상자가 나오면 헛검출이다
+        var frozen = (await (await eng.PostAsJsonAsync($"/api/datasets/{dataset.Id}/versions", new CreateSnapshotRequest(IncludeUnlabeled: true), Json))
+            .Content.ReadFromJsonAsync<DatasetVersionDto>(Json))!;
+
+        var queued = (await (await eng.PostAsJsonAsync($"/api/model-versions/{version.Id}/evaluations",
+            new CreateEvaluationRequest(frozen.Id), Json)).Content.ReadFromJsonAsync<EvaluationDto>(Json))!;
+        EvaluationDetailDto detail;
+        for (int i = 0; ; i++)
+        {
+            detail = (await eng.GetFromJsonAsync<EvaluationDetailDto>($"/api/evaluations/{queued.Id}", Json))!;
+            if (detail.Run.State is EvaluationState.Succeeded or EvaluationState.Failed) break;
+            if (i > 900) throw new TimeoutException("평가가 3분 안에 끝나지 않았습니다");
+            await Task.Delay(200);
+        }
+        detail.Run.State.Should().Be(EvaluationState.Succeeded, detail.Run.Error);
+        output.WriteLine(detail.Run.Headline);
+
+        // 1) 라인이 낸 상자와 하나하나 — 같은 클래스, 신뢰도와 픽셀이 같아야 한다
+        int compared = 0;
+        double worstScore = 0, worstPixel = 0;
+        foreach (var image in detail.Result!.Images!)
+        {
+            var ours = image.Found.Where(b => b.Score >= lineConfidence).ToList();
+            var theirs = line[fileOf[image.ImageId]];
+            ours.Should().HaveCount(theirs.Count, $"{fileOf[image.ImageId]} — 라인은 {theirs.Count}개를 냈다");
+            foreach (var t in theirs)
+            {
+                var o = ours.OrderBy(b => Math.Abs(b.X * width - t.X) + Math.Abs(b.Y * height - t.Y)).First();
+                o.ClassName.Should().Be(t.Class);
+                worstScore = Math.Max(worstScore, Math.Abs(o.Score!.Value - t.Score));
+                worstPixel = new[] { worstPixel, Math.Abs(o.X * width - t.X), Math.Abs(o.Y * height - t.Y),
+                    Math.Abs(o.W * width - t.W), Math.Abs(o.H * height - t.H) }.Max();
+                compared++;
+            }
+        }
+        output.WriteLine($"라인과 견준 상자 {compared}개 · 신뢰도 차이 최대 {worstScore:0.0000} · 좌표 차이 최대 {worstPixel:0.00}px");
+        compared.Should().Be(36);
+        worstScore.Should().BeLessThan(0.005, "기대 결과표가 소수 셋째 자리까지다");
+        worstPixel.Should().BeLessThan(1.5, "D-FINE 상자는 정수 픽셀로 반올림한다 — 전처리가 같으면 같은 픽셀이다");
+
+        // 2) 사람이 그린 정답으로 채점 — README 의 기대: 36개 전부 1:1 대응, 놓침 · 헛검출 0
+        var report = BODA.VMS.MLOps.Core.Evaluation.DetectionMetrics.Build(classes,
+            BODA.VMS.MLOps.Client.Shared.EvaluationView.ToEvalImages(detail.Result), lineConfidence);
+        (report.Truth, report.Matched, report.Missed, report.False).Should().Be((36, 36, 0, 0));
+        report.MeanIou.Should().BeGreaterThan(0.98);
+        detail.Run.Metrics["objects"].Should().Be(36);
+        detail.Run.Metrics["mAP50"].Should().BeGreaterThan(0.99);
+        output.WriteLine($"정답 36개 · 대표 문턱 {detail.Run.Metrics["confidence"]:0.00} 에서 놓침 {detail.Run.Metrics["missed"]} · 헛검출 {detail.Run.Metrics["false"]} · 평균 IoU {report.MeanIou:0.000}");
+    }
 }

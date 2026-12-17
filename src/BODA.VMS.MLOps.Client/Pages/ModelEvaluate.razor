@@ -9,6 +9,7 @@
    돌려 보기가 "몇 장을 눈으로" 라면 이것은 "시험 사진 전부를 숫자로" 다. 학습이 남긴 검증 지표와도 다르다 —
    그것은 모델이 본 사진의 숫자이고, 이것은 학습 때 한 번도 쓰지 않은 사진으로 라인과 같은 전처리·후처리로 잰다.
    서버 안에서 한 번에 하나씩 돌므로 만든 뒤에는 목록을 몇 초마다 다시 읽는다.
+   검출은 놓침 · 헛검출이 신뢰도 문턱에 따라 달라지므로, 서버가 남긴 상자로 화면이 문턱을 움직여 가며 같은 식(DetectionMetrics)으로 다시 센다.
    이 숫자로 승격을 막거나 자동으로 올리지 않는다 — 사람이 본다. *@
 
 <PageTitle>평가 · MLOps</PageTitle>
@@ -137,8 +138,9 @@ else
     {
         var run = open.Run;
         bool ocr = run.TaskType == TaskType.Ocr;
+        bool detection = result.Images is not null;
         string unit = ocr ? "줄" : "장";
-        int scored = result.Items.Count;
+        int scored = detection ? result.Images!.Count : result.Items.Count;
         int wrong = result.Items.Count(i => !i.Correct);
 
         <MudPaper Class="pa-4 mb-3" Elevation="1">
@@ -151,6 +153,54 @@ else
             @if (EvaluationView.SampleNote(scored, unit) is { } sampleNote)
             {
                 <MudAlert Severity="Severity.Info" Dense="true" Class="mt-2">@sampleNote</MudAlert>
+            }
+
+            @if (detection && _detection is { } det)
+            {
+                <MudGrid Class="mt-1">
+                    <MudItem xs="12" md="5">
+                        <MudSlider T="double" Value="_confidence" ValueChanged="SetConfidence" Min="@(result.ScoreFloor ?? 0.05)" Max="0.95" Step="0.01" Color="Color.Info">
+                            신뢰도 @_confidence.ToString("0.00") 이상만 검출로 봅니다
+                        </MudSlider>
+                        <MudSimpleTable Dense="true" Class="mt-2">
+                            <tbody>
+                                <tr><td>놓친 물체 (미검)</td><td><strong>@(det.Missed)개</strong> / @(det.Truth)개 <span class="mud-text-secondary">— 찾아낸 비율 @EvaluationView.Percent(det.Recall)</span></td></tr>
+                                <tr><td>헛검출 (과검)</td><td><strong>@(det.False)개</strong> / 낸 상자 @(det.Found)개 <span class="mud-text-secondary">— 낸 것 중 맞은 비율 @EvaluationView.Percent(det.Precision)</span></td></tr>
+                                <tr><td>놓친 것이 있는 사진</td><td>@(det.ImagesWithMiss)장 / @(det.Images.Count)장</td></tr>
+                                <tr><td>헛검출이 있는 사진</td><td>@(det.ImagesWithFalse)장 / @(det.Images.Count)장</td></tr>
+                                <tr><td>mAP50</td><td>@(det.MeanAveragePrecision?.ToString("0.000") ?? "—") <span class="mud-text-secondary">— 문턱과 무관, 모델끼리 견줄 때</span></td></tr>
+                            </tbody>
+                        </MudSimpleTable>
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mt-1">
+                            문턱을 라인 검사 도구의 Confidence Threshold 에 넣을 값으로 맞춰 보세요 — 내리면 놓침이 줄고 헛검출이 늘어납니다.
+                            정답과 같은 클래스이고 절반 넘게 겹쳐야(IoU 0.5) 맞은 것으로 셉니다. 클래스가 틀리면 자리가 맞아도 놓침 하나 · 헛검출 하나입니다.
+                            겹친 상자는 도구 기본값(IoU @((result.NmsIou ?? 0.45).ToString("0.00")))으로 걸렀습니다.
+                        </MudText>
+                    </MudItem>
+                    <MudItem xs="12" md="7">
+                        <MudText Typo="Typo.subtitle2" Class="mb-1">클래스별</MudText>
+                        <MudSimpleTable Dense="true">
+                            <thead><tr><th>클래스</th><th>정답</th><th>놓침</th><th>헛검출</th><th>찾아낸 비율 (재현율)</th><th>낸 것 중 맞은 비율 (정밀도)</th><th>AP50</th></tr></thead>
+                            <tbody>
+                                @foreach (var c in det.PerClass)
+                                {
+                                    <tr>
+                                        <td>@c.Name</td>
+                                        <td>@(c.Truth)개</td>
+                                        <td style="@(c.Missed > 0 ? "color:var(--mud-palette-warning-darken); font-weight:600" : "")">@c.Missed</td>
+                                        <td style="@(c.False > 0 ? "color:var(--mud-palette-error); font-weight:600" : "")">@c.False</td>
+                                        <td>@EvaluationView.Percent(c.Recall)</td>
+                                        <td>@EvaluationView.Percent(c.Precision)</td>
+                                        <td>@(c.AveragePrecision?.ToString("0.000") ?? "—")</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </MudSimpleTable>
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mt-1">
+                            "—" 는 그 클래스의 정답이 없거나 모델이 한 번도 내지 않아 셀 수 없다는 뜻입니다.
+                        </MudText>
+                    </MudItem>
+                </MudGrid>
             }
 
             @if (result.PerClass is { Count: > 0 } perClass && result.Classes is { } classes && result.Confusion is { } confusion)
@@ -251,6 +301,52 @@ else
             }
         </MudPaper>
 
+        @if (detection && _detection is { } shots)
+        {
+            var problems = shots.Images.Select((r, i) => (Result: r, Image: result.Images![i]))
+                .Where(t => _showCorrect || t.Result.Missed > 0 || t.Result.False > 0)
+                .OrderByDescending(t => t.Result.Missed).ThenByDescending(t => t.Result.False).ToList();
+            <MudPaper Class="pa-4 mb-3" Elevation="1">
+                <div class="d-flex flex-wrap align-center gap-3 mb-2">
+                    <MudText Typo="Typo.subtitle1">
+                        놓침이나 헛검출이 있는 사진 @(shots.Images.Count(i => i.Missed > 0 || i.False > 0))장
+                        <span class="mud-text-secondary">/ @(shots.Images.Count)장</span>
+                    </MudText>
+                    <MudSwitch T="bool" @bind-Value="_showCorrect" Color="Color.Info" Label="문제 없는 사진도 보기" />
+                </div>
+                @if (problems.Count == 0)
+                {
+                    <MudText Typo="Typo.body2" Class="mud-text-secondary">이 문턱에서는 놓친 것도 헛검출도 없습니다.</MudText>
+                }
+                else
+                {
+                    <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mb-2">
+                        놓친 것이 있는 사진부터 나옵니다.
+                        <span style="color:var(--mud-palette-success)">초록</span> 맞은 검출 ·
+                        <span style="color:var(--mud-palette-error)">빨강</span> 헛검출 ·
+                        <span style="color:var(--mud-palette-warning-darken)">주황 점선</span> 놓친 정답.
+                        헛검출처럼 보이는데 실제로 물체가 있다면 라벨을 빠뜨린 것입니다 — 라벨을 고치고 버전을 다시 뜨세요.
+                        @if (problems.Count > ShowMax) { <span>(앞의 @(ShowMax)장만 보입니다)</span> }
+                    </MudText>
+                    <MudGrid Spacing="2">
+                        @foreach (var shot in problems.Take(ShowMax))
+                        {
+                            <MudItem xs="12" sm="6" md="4" lg="3">
+                                <MudPaper Elevation="1" Class="pa-2" Style="cursor:pointer" @onclick="@(() => _shot = (shot.Image, shot.Result))">
+                                    <div style="position:relative; line-height:0">
+                                        <img src="@EvaluationView.ThumbUrl(shot.Image.ImageId)" alt="" loading="lazy" style="width:100%; display:block" />
+                                        @Boxes(shot.Image, shot.Result, tags: false)
+                                    </div>
+                                    <MudText Typo="Typo.caption" Class="d-block mt-1">@EvaluationView.DetectionCaption(shot.Result)</MudText>
+                                </MudPaper>
+                            </MudItem>
+                        }
+                    </MudGrid>
+                }
+            </MudPaper>
+        }
+        else
+        {
         <MudPaper Class="pa-4 mb-3" Elevation="1">
             <div class="d-flex flex-wrap align-center gap-3 mb-2">
                 <MudText Typo="Typo.subtitle1">틀린 것 @(wrong)@unit <span class="mud-text-secondary">/ @(scored)@unit</span></MudText>
@@ -289,8 +385,23 @@ else
                 </MudGrid>
             }
         </MudPaper>
+        }
     }
 }
+
+<MudDialog Visible="@(_shot is not null)" VisibleChanged="@(v => { if (!v) _shot = null; })"
+           Options="new DialogOptions { MaxWidth = MaxWidth.Large, FullWidth = true, CloseButton = true }">
+    <TitleContent><MudText Typo="Typo.h6">@(_shot is { } s ? EvaluationView.DetectionCaption(s.Result) : "")</MudText></TitleContent>
+    <DialogContent>
+        @if (_shot is { } shot)
+        {
+            <div style="position:relative; line-height:0; display:inline-block">
+                <img src="@EvaluationView.ViewUrl(shot.Image.ImageId)" alt="" style="max-width:100%; max-height:70vh; display:block" />
+                @Boxes(shot.Image, shot.Result, tags: true)
+            </div>
+        }
+    </DialogContent>
+</MudDialog>
 
 <MudDialog Visible="@(_item is not null)" VisibleChanged="@(v => { if (!v) _item = null; })"
            Options="new DialogOptions { MaxWidth = MaxWidth.Large, FullWidth = true, CloseButton = true }">
@@ -321,6 +432,12 @@ else
     private List<EvaluationDto> _runs = [];
     private EvaluationDetailDto? _open;
     private EvaluationItemDto? _item;
+
+    // 검출 — 서버가 남긴 상자를 화면의 문턱으로 다시 센다
+    private List<BODA.VMS.MLOps.Core.Evaluation.EvalImage> _evalImages = [];
+    private BODA.VMS.MLOps.Core.Evaluation.DetectionReport? _detection;
+    private double _confidence = 0.25;
+    private (EvaluationImageDto Image, BODA.VMS.MLOps.Core.Evaluation.DetectionImageResult Result)? _shot;
     private bool _starting, _showCorrect;
     private string? _error;
     private Timer? _poll;
@@ -391,6 +508,15 @@ else
         {
             _open = await Api.EvaluationAsync(runId);
             _showCorrect = false;
+            _shot = null;
+            _detection = null;
+            if (_open.Result is { Images: not null } result)
+            {
+                // 대표 숫자를 낸 문턱(라인 도구의 기본값)에서 시작한다 — 목록의 한 줄 요약과 같은 숫자가 보인다
+                _evalImages = EvaluationView.ToEvalImages(result);
+                _confidence = result.Confidence ?? 0.25;
+                _detection = BODA.VMS.MLOps.Core.Evaluation.DetectionMetrics.Build(result.Classes ?? [], _evalImages, _confidence);
+            }
         }
         catch (MlopsApiException ex) { Snackbar.Add(ex.Describe(), Severity.Error); }
     }
@@ -409,6 +535,43 @@ else
         }
         catch (MlopsApiException ex) { Snackbar.Add(ex.Describe(), Severity.Error); }
     }
+
+    private void SetConfidence(double value)
+    {
+        _confidence = value;
+        if (_open?.Result is not { Images: not null } result || _detection is null) return;
+        // AP 는 문턱과 무관하다 — 앞에서 센 것을 그대로 넘긴다
+        _detection = BODA.VMS.MLOps.Core.Evaluation.DetectionMetrics.Build(result.Classes ?? [], _evalImages, value,
+            averagePrecision: _detection.PerClass.ToDictionary(c => c.Name, c => c.AveragePrecision));
+    }
+
+    /// <summary>사진 위의 상자 — 맞은 검출 · 헛검출 · 놓친 정답. 문턱 아래라 버린 상자는 그리지 않는다.</summary>
+    private RenderFragment Boxes(EvaluationImageDto image, BODA.VMS.MLOps.Core.Evaluation.DetectionImageResult r, bool tags) => __builder =>
+    {
+        for (int i = 0; i < image.Found.Count && i < r.FoundMatched.Length; i++)
+        {
+            if (r.FoundMatched[i] is not { } hit) continue;
+            var kind = hit ? EvaluationView.BoxKind.Matched : EvaluationView.BoxKind.False;
+            var box = image.Found[i];
+            <div style="@EvaluationView.DetectionBoxStyle(box, kind)">
+                @if (tags)
+                {
+                    <span style="@EvaluationView.DetectionTagStyle(kind)">@EvaluationView.DetectionTagText(box, kind)</span>
+                }
+            </div>
+        }
+        for (int i = 0; i < image.Truth.Count && i < r.TruthMatched.Length; i++)
+        {
+            if (r.TruthMatched[i]) continue;
+            var box = image.Truth[i];
+            <div style="@EvaluationView.DetectionBoxStyle(box, EvaluationView.BoxKind.Missed)">
+                @if (tags)
+                {
+                    <span style="@EvaluationView.DetectionTagStyle(EvaluationView.BoxKind.Missed)">@EvaluationView.DetectionTagText(box, EvaluationView.BoxKind.Missed)</span>
+                }
+            </div>
+        }
+    };
 
     public void Dispose() => _poll?.Dispose();
 }
