@@ -160,6 +160,25 @@ public sealed class DatasetSnapshotService(
         return version;
     }
 
+    /// <summary>판에 굳은 사진 한 장 — 평가가 정답으로 쓴다</summary>
+    public sealed record SnapshotItem(Guid ImageId, DatasetSplit Split, IReadOnlyList<LabelAnnotation> Labels);
+
+    /// <summary>
+    /// 판에 굳은 사진·라벨·분할을 읽는다. 밖에서 올린 판(매니페스트가 없다)이면 null —
+    /// 그 판은 zip 안의 파일로만 존재해 사진별 정답을 서버가 알지 못한다.
+    /// </summary>
+    public async Task<IReadOnlyList<SnapshotItem>?> ReadItemsAsync(DatasetVersion version, CancellationToken ct)
+    {
+        if (version.ManifestKey is null || !storage.Exists(version.ManifestKey)) return null;
+        using var reader = new StreamReader(storage.OpenRead(version.ManifestKey));
+        var manifest = JsonSerializer.Deserialize<ManifestFile>(await reader.ReadToEndAsync(ct), MlopsJson.Options);
+        return manifest?.Images
+            .Select(e => new SnapshotItem(e.ImageId,
+                Enum.TryParse<DatasetSplit>(e.Split, ignoreCase: true, out var split) ? split : DatasetSplit.Train,
+                e.Labels.Select(FromManifestLabel).ToList()))
+            .ToList();
+    }
+
     /// <summary>
     /// 굳은 분할이 생기기 전에 뜬 판들을 읽어 그 쓰임을 굳힌다 — 서버가 뜰 때 한 번 (굳은 것이 하나도 없는 데이터셋만).
     ///

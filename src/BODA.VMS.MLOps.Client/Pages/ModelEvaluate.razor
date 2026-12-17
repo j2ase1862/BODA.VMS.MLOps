@@ -1,0 +1,414 @@
+@page "/models/{ModelId:guid}/evaluate/{VersionId:guid}"
+@attribute [Authorize(Roles = "Engineer,Admin")]
+@implements IDisposable
+@inject MlopsApi Api
+@inject ISnackbar Snackbar
+@inject IDialogService Dialogs
+
+@* 평가 — 모델 버전을 굳은 데이터셋 버전(판)의 시험 사진에 돌려 정답 라벨과 견준다.
+   돌려 보기가 "몇 장을 눈으로" 라면 이것은 "시험 사진 전부를 숫자로" 다. 학습이 남긴 검증 지표와도 다르다 —
+   그것은 모델이 본 사진의 숫자이고, 이것은 학습 때 한 번도 쓰지 않은 사진으로 라인과 같은 전처리·후처리로 잰다.
+   서버 안에서 한 번에 하나씩 돌므로 만든 뒤에는 목록을 몇 초마다 다시 읽는다.
+   이 숫자로 승격을 막거나 자동으로 올리지 않는다 — 사람이 본다. *@
+
+<PageTitle>평가 · MLOps</PageTitle>
+
+@if (_error is not null)
+{
+    <MudAlert Severity="Severity.Error" Class="mb-4">@_error</MudAlert>
+}
+
+@if (_model is null || _version is null)
+{
+    <MudProgressLinear Indeterminate="true" />
+}
+else
+{
+    <MudBreadcrumbs Items="@(new List<BreadcrumbItem> {
+        new("모델", "/models"), new(_model.Name, $"/models/{ModelId}"), new($"v{_version.Number} 평가", null, disabled: true) })" Class="pa-0 mb-2" />
+
+    <div class="mb-3">
+        <MudText Typo="Typo.h5" HtmlTag="h1">@_model.Name · v@(_version.Number) 평가</MudText>
+        <MudText Typo="Typo.body2" Class="mud-text-secondary">
+            @Display.TaskTypeText(_model.TaskType) · @Display.FormatText(_version.Format) · 클래스 [@string.Join(", ", _version.Classes)]
+            <MudChip T="string" Size="Size.Small" Color="@Display.StageColor(_version.Stage)">@Display.StageText(_version.Stage)</MudChip>
+        </MudText>
+    </div>
+
+    <MudPaper Class="pa-4 mb-3" Elevation="1">
+        <MudText Typo="Typo.subtitle1" Class="mb-2">정답과 견주기</MudText>
+        <div class="d-flex flex-wrap gap-3 align-end">
+            <MudSelect T="Guid?" @bind-Value="_datasetVersionId" Label="데이터셋 버전" Style="min-width:340px" Dense="true">
+                @foreach (var d in _datasetVersions)
+                {
+                    <MudSelectItem T="Guid?" Value="@d.Id">
+                        @d.Name · 시험 @(EvaluationView.SplitCount(d, DatasetSplit.Test))장 · 검증 @(EvaluationView.SplitCount(d, DatasetSplit.Val))장
+                    </MudSelectItem>
+                }
+            </MudSelect>
+            <MudSelect T="DatasetSplit" @bind-Value="_split" Label="어느 사진으로" Style="max-width:220px" Dense="true">
+                <MudSelectItem T="DatasetSplit" Value="DatasetSplit.Test">시험 (학습 때 안 쓴 사진)</MudSelectItem>
+                <MudSelectItem T="DatasetSplit" Value="DatasetSplit.Val">검증 (모델이 본 사진)</MudSelectItem>
+            </MudSelect>
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.FactCheck"
+                       Disabled="@(_datasetVersionId is null || _starting || SelectedCount == 0)" OnClick="StartAsync">
+                평가 돌리기
+            </MudButton>
+        </div>
+        @if (_datasetVersions.Count == 0)
+        {
+            <MudText Typo="Typo.caption" Color="Color.Warning" Class="mt-2 d-block">
+                @Display.TaskTypeText(_model.TaskType) 데이터셋에서 뜬 버전이 없습니다. [데이터셋] 에서 라벨을 마치고 [버전 뜨기] 를 한 뒤 다시 오세요.
+            </MudText>
+        }
+        else if (_datasetVersionId is not null && SelectedCount == 0)
+        {
+            <MudText Typo="Typo.caption" Color="Color.Warning" Class="mt-2 d-block">
+                @if (_split == DatasetSplit.Test)
+                {
+                    <span>이 버전에는 시험 사진이 없습니다. 데이터셋에 새 사진을 넣고 [자동 분할 70:15:15] 로 시험 몫을 만든 뒤 버전을 다시 뜨세요 —
+                        이미 학습에 쓴 사진은 시험이 될 수 없습니다.</span>
+                }
+                else
+                {
+                    <span>이 버전에는 검증 사진이 없습니다.</span>
+                }
+            </MudText>
+        }
+        <MudText Typo="Typo.caption" Class="mud-text-secondary mt-2 d-block">
+            버전에 굳은 라벨이 정답입니다 — 버전을 뜬 뒤 고친 라벨은 반영되지 않고, 그래서 같은 버전으로는 언제 돌려도 같은 숫자가 나옵니다.
+            라인 런타임과 같은 전처리·후처리로 서버 CPU 에서 한 번에 하나씩 돕니다.
+            <strong>이 숫자가 승격을 막거나 자동으로 올리지는 않습니다.</strong>
+        </MudText>
+    </MudPaper>
+
+    <MudPaper Class="pa-4 mb-3" Elevation="1">
+        <MudText Typo="Typo.subtitle1" Class="mb-2">지금까지의 평가</MudText>
+        @if (_runs.Count == 0)
+        {
+            <MudText Typo="Typo.body2" Class="mud-text-secondary">아직 이 버전을 평가한 적이 없습니다.</MudText>
+        }
+        else
+        {
+            <MudSimpleTable Dense="true" Hover="true">
+                <thead><tr><th>데이터셋 버전</th><th>사진</th><th>상태</th><th>결과</th><th>돌린 때</th><th></th></tr></thead>
+                <tbody>
+                    @foreach (var run in _runs)
+                    {
+                        <tr style="@(run.Id == _open?.Run.Id ? "background:var(--mud-palette-action-default-hover)" : "")">
+                            <td>@run.DatasetVersionName</td>
+                            <td>@Display.SplitText(run.Split) @(run.Total)장</td>
+                            <td>
+                                <MudChip T="string" Size="Size.Small" Color="@EvaluationView.StateColor(run.State)">@EvaluationView.StateText(run.State)</MudChip>
+                                @if (run.State == EvaluationState.Running)
+                                {
+                                    <span class="mud-text-secondary">@(run.Done)/@(run.Total)</span>
+                                }
+                            </td>
+                            <td>
+                                @if (run.State == EvaluationState.Failed)
+                                {
+                                    <span style="color:var(--mud-palette-error)">@run.Error</span>
+                                }
+                                else
+                                {
+                                    @(run.Headline ?? "—")
+                                }
+                            </td>
+                            <td>@Display.When(run.CreatedAt)<br /><span class="mud-text-secondary">@run.CreatedBy</span></td>
+                            <td style="white-space:nowrap">
+                                @if (run.State == EvaluationState.Succeeded)
+                                {
+                                    <MudButton Size="Size.Small" OnClick="@(() => OpenAsync(run.Id))">보기</MudButton>
+                                }
+                                <MudTooltip Text="평가 삭제">
+                                    <MudIconButton Icon="@Icons.Material.Filled.DeleteOutline" Size="Size.Small" Color="Color.Error"
+                                                   Disabled="@(run.State == EvaluationState.Running)" OnClick="@(() => DeleteAsync(run))" />
+                                </MudTooltip>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </MudSimpleTable>
+        }
+    </MudPaper>
+
+    @if (_open is { Result: { } result } open)
+    {
+        var run = open.Run;
+        bool ocr = run.TaskType == TaskType.Ocr;
+        string unit = ocr ? "줄" : "장";
+        int scored = result.Items.Count;
+        int wrong = result.Items.Count(i => !i.Correct);
+
+        <MudPaper Class="pa-4 mb-3" Elevation="1">
+            <MudText Typo="Typo.subtitle1">@run.DatasetVersionName · @Display.SplitText(run.Split) @(run.Total)장</MudText>
+            <MudText Typo="Typo.h5" Class="mt-1">@run.Headline</MudText>
+            @if (EvaluationView.SplitNote(run.Split) is { } splitNote)
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-2">@splitNote</MudAlert>
+            }
+            @if (EvaluationView.SampleNote(scored, unit) is { } sampleNote)
+            {
+                <MudAlert Severity="Severity.Info" Dense="true" Class="mt-2">@sampleNote</MudAlert>
+            }
+
+            @if (result.PerClass is { Count: > 0 } perClass && result.Classes is { } classes && result.Confusion is { } confusion)
+            {
+                <MudGrid Class="mt-1">
+                    <MudItem xs="12" md="6">
+                        <MudText Typo="Typo.subtitle2" Class="mb-1">클래스별</MudText>
+                        <MudSimpleTable Dense="true">
+                            <thead><tr><th>클래스</th><th>사진</th><th>찾아낸 비율 (재현율)</th><th>말한 것 중 맞은 비율 (정밀도)</th></tr></thead>
+                            <tbody>
+                                @foreach (var c in perClass)
+                                {
+                                    <tr>
+                                        <td>@c.Name</td>
+                                        <td>@(c.Support)장</td>
+                                        <td>@EvaluationView.Percent(c.Recall) @if (c.Support > 0) { <span class="mud-text-secondary">(@(c.Correct)/@(c.Support))</span> }</td>
+                                        <td>@EvaluationView.Percent(c.Precision) @if (c.Predicted > 0) { <span class="mud-text-secondary">(@(c.Correct)/@(c.Predicted))</span> }</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </MudSimpleTable>
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mt-1">
+                            정확도 하나만 보지 마세요. 양품이 대부분인 사진 묶음에서는 전부 양품이라고만 해도 정확도가 높게 나옵니다 —
+                            불량 클래스의 <strong>재현율</strong>이 "불량을 얼마나 놓치는가" 입니다. "—" 는 그런 사진이 없거나 모델이 한 번도 그렇게 말하지 않아 셀 수 없다는 뜻입니다.
+                        </MudText>
+                    </MudItem>
+                    <MudItem xs="12" md="6">
+                        <MudText Typo="Typo.subtitle2" Class="mb-1">무엇을 무엇으로 헷갈렸나 (혼동 행렬)</MudText>
+                        <MudSimpleTable Dense="true" Bordered="true">
+                            <thead>
+                                <tr>
+                                    <th>정답 ＼ 모델</th>
+                                    @foreach (var c in classes) { <th style="text-align:center">@c</th> }
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @for (int r = 0; r < classes.Length; r++)
+                                {
+                                    int row = r;
+                                    int total = confusion[row].Sum();
+                                    <tr>
+                                        <td>@classes[row]</td>
+                                        @for (int c = 0; c < classes.Length; c++)
+                                        {
+                                            int col = c;
+                                            <td style="@EvaluationView.CellStyle(confusion[row][col], total, row == col)">@confusion[row][col]</td>
+                                        }
+                                    </tr>
+                                }
+                            </tbody>
+                        </MudSimpleTable>
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mt-1">
+                            한 줄이 한 정답입니다. 초록 칸(대각선)이 맞은 장수, 빨간 칸이 틀린 장수입니다.
+                        </MudText>
+                    </MudItem>
+                </MudGrid>
+            }
+
+            @if (ocr)
+            {
+                <MudGrid Class="mt-1">
+                    <MudItem xs="12" md="5">
+                        <MudSimpleTable Dense="true">
+                            <tbody>
+                                <tr><td>줄 정확도</td><td>@EvaluationView.Percent(run.Metrics.GetValueOrDefault("lineAccuracy")) <span class="mud-text-secondary">— 글자가 전부 같은 줄의 비율</span></td></tr>
+                                <tr><td>글자 오류율</td><td>@EvaluationView.Percent(run.Metrics.GetValueOrDefault("charErrorRate"), "0.00") <span class="mud-text-secondary">— 틀리거나 빠뜨리거나 더 읽은 글자의 비율</span></td></tr>
+                                <tr><td>한 글자도 못 읽은 줄</td><td>@((int)run.Metrics.GetValueOrDefault("unread"))줄</td></tr>
+                            </tbody>
+                        </MudSimpleTable>
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mt-1">
+                            한 글자라도 다르면 그 줄은 틀린 것으로 셉니다 (대소문자 · 가운데 공백 · 0/O 도 그대로 견줍니다).
+                            줄 정확도는 낮은데 글자 오류율이 낮으면 "거의 다 읽는데 한두 글자" 이고, 둘 다 나쁘면 줄을 통째로 못 읽는 것입니다.
+                        </MudText>
+                    </MudItem>
+                    <MudItem xs="12" md="7">
+                        <MudText Typo="Typo.subtitle2" Class="mb-1">자주 헷갈린 글자</MudText>
+                        @if (result.CharPairs is { Count: > 0 } pairs)
+                        {
+                            <div class="d-flex flex-wrap gap-1">
+                                @foreach (var p in pairs)
+                                {
+                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">
+                                        <span class="mono">@p.Expected → @p.Read</span>&nbsp;@(p.Count)번
+                                    </MudChip>
+                                }
+                            </div>
+                            <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mt-1">
+                                정답 → 읽은 글자. ∅ 는 빠뜨렸거나(오른쪽) 없는 글자를 더 읽은(왼쪽) 자리입니다.
+                                같은 쌍이 여러 번 나오면 그 글자가 든 사진을 더 모아 학습하세요.
+                            </MudText>
+                        }
+                        else
+                        {
+                            <MudText Typo="Typo.body2" Class="mud-text-secondary">헷갈린 글자가 없습니다.</MudText>
+                        }
+                    </MudItem>
+                </MudGrid>
+            }
+        </MudPaper>
+
+        <MudPaper Class="pa-4 mb-3" Elevation="1">
+            <div class="d-flex flex-wrap align-center gap-3 mb-2">
+                <MudText Typo="Typo.subtitle1">틀린 것 @(wrong)@unit <span class="mud-text-secondary">/ @(scored)@unit</span></MudText>
+                <MudSwitch T="bool" @bind-Value="_showCorrect" Color="Color.Info" Label="맞은 것도 보기" />
+            </div>
+            @{
+                var shown = result.Items.Where(i => _showCorrect || !i.Correct).Take(ShowMax).ToList();
+            }
+            @if (shown.Count == 0)
+            {
+                <MudText Typo="Typo.body2" Class="mud-text-secondary">틀린 것이 없습니다.</MudText>
+            }
+            else
+            {
+                <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mb-2">
+                    모델이 확신한 순으로 늘어놓았습니다 — 확신하고 틀린 것은 문턱으로도 걸러지지 않아 가장 위험합니다.
+                    틀린 사진을 열어 보면 라벨이 틀린 경우도 있습니다. 그때는 라벨을 고치고 버전을 다시 뜨세요.
+                    @if (result.Items.Count(i => _showCorrect || !i.Correct) > ShowMax) { <span>(앞의 @(ShowMax)개만 보입니다)</span> }
+                </MudText>
+                <MudGrid Spacing="2">
+                    @foreach (var item in shown)
+                    {
+                        <MudItem xs="12" sm="6" md="4" lg="3">
+                            <MudPaper Elevation="1" Class="pa-2" Style="cursor:pointer" @onclick="@(() => _item = item)">
+                                <div style="position:relative; line-height:0">
+                                    <img src="@EvaluationView.ThumbUrl(item.ImageId)" alt="" loading="lazy" style="width:100%; display:block" />
+                                    <div style="@EvaluationView.BoxStyle(item)"></div>
+                                </div>
+                                <MudText Typo="Typo.caption" Class="d-block mt-1"
+                                         Style="@($"overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--mud-palette-{(item.Correct ? "success" : "error")})")">
+                                    @EvaluationView.ItemText(item, run.TaskType)
+                                </MudText>
+                            </MudPaper>
+                        </MudItem>
+                    }
+                </MudGrid>
+            }
+        </MudPaper>
+    }
+}
+
+<MudDialog Visible="@(_item is not null)" VisibleChanged="@(v => { if (!v) _item = null; })"
+           Options="new DialogOptions { MaxWidth = MaxWidth.Large, FullWidth = true, CloseButton = true }">
+    <TitleContent><MudText Typo="Typo.h6">@(_item is { } t && _open is { } o ? EvaluationView.ItemText(t, o.Run.TaskType) : "")</MudText></TitleContent>
+    <DialogContent>
+        @if (_item is { } item)
+        {
+            <div style="position:relative; line-height:0; display:inline-block">
+                <img src="@EvaluationView.ViewUrl(item.ImageId)" alt="" style="max-width:100%; max-height:70vh; display:block" />
+                <div style="@EvaluationView.BoxStyle(item)"></div>
+            </div>
+        }
+    </DialogContent>
+</MudDialog>
+
+@code {
+    [Parameter] public Guid ModelId { get; set; }
+    [Parameter] public Guid VersionId { get; set; }
+
+    /// <summary>한 번에 그리는 사진 수 — 시험 사진이 수천 장이어도 화면이 멈추지 않게</summary>
+    private const int ShowMax = 60;
+
+    private ModelDto? _model;
+    private ModelVersionDto? _version;
+    private List<DatasetVersionDto> _datasetVersions = [];
+    private Guid? _datasetVersionId;
+    private DatasetSplit _split = DatasetSplit.Test;
+    private List<EvaluationDto> _runs = [];
+    private EvaluationDetailDto? _open;
+    private EvaluationItemDto? _item;
+    private bool _starting, _showCorrect;
+    private string? _error;
+    private Timer? _poll;
+
+    private int SelectedCount => _datasetVersions.FirstOrDefault(d => d.Id == _datasetVersionId) is { } d ? EvaluationView.SplitCount(d, _split) : 0;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        try
+        {
+            _model = await Api.ModelAsync(ModelId);
+            _version = await Api.VersionAsync(VersionId);
+            // 이 플랫폼의 데이터셋에서 뜬 버전만 — 밖에서 올린 zip 은 사진별 정답이 서버에 없다.
+            // 시험 사진이 있는 버전을 앞에, 그 안에서는 새것을 앞에 둔다.
+            _datasetVersions = (await Api.DatasetsAsync())
+                .Where(d => d.TaskType == _model.TaskType && d.Source == DatasetVersionSource.Snapshot)
+                .OrderByDescending(d => EvaluationView.SplitCount(d, DatasetSplit.Test) > 0).ThenByDescending(d => d.CreatedAt).ToList();
+            _datasetVersionId ??= _datasetVersions.FirstOrDefault()?.Id;
+            await RefreshAsync();
+            // 가장 최근에 끝난 평가를 열어 둔다
+            if (_open is null && _runs.FirstOrDefault(r => r.State == EvaluationState.Succeeded) is { } latest) await OpenAsync(latest.Id);
+        }
+        catch (MlopsApiException ex) { _error = ex.Describe(); }
+    }
+
+    private async Task RefreshAsync()
+    {
+        _runs = await Api.EvaluationsAsync(VersionId);
+        bool busy = _runs.Any(r => r.State is EvaluationState.Queued or EvaluationState.Running);
+        if (busy && _poll is null)
+            _poll = new Timer(async _ => await InvokeAsync(PollAsync), null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2));
+        else if (!busy && _poll is not null)
+        {
+            _poll.Dispose();
+            _poll = null;
+        }
+    }
+
+    private async Task PollAsync()
+    {
+        try
+        {
+            var running = _runs.Where(r => r.State is EvaluationState.Queued or EvaluationState.Running).Select(r => r.Id).ToHashSet();
+            await RefreshAsync();
+            // 방금 끝난 것이 있으면 그것을 연다
+            if (_runs.FirstOrDefault(r => running.Contains(r.Id) && r.State == EvaluationState.Succeeded) is { } done) await OpenAsync(done.Id);
+        }
+        catch (MlopsApiException) { /* 다음 주기에 다시 본다 */ }
+        StateHasChanged();
+    }
+
+    private async Task StartAsync()
+    {
+        if (_datasetVersionId is not { } datasetVersionId) return;
+        _starting = true;
+        try
+        {
+            await Api.CreateEvaluationAsync(VersionId, new CreateEvaluationRequest(datasetVersionId, _split));
+            await RefreshAsync();
+        }
+        catch (MlopsApiException ex) { Snackbar.Add(ex.Describe(), Severity.Error); }
+        finally { _starting = false; }
+    }
+
+    private async Task OpenAsync(Guid runId)
+    {
+        try
+        {
+            _open = await Api.EvaluationAsync(runId);
+            _showCorrect = false;
+        }
+        catch (MlopsApiException ex) { Snackbar.Add(ex.Describe(), Severity.Error); }
+    }
+
+    private async Task DeleteAsync(EvaluationDto run)
+    {
+        var ok = await Dialogs.ShowMessageBox("평가 삭제",
+            $"{run.DatasetVersionName} · {Display.SplitText(run.Split)} 평가를 지웁니다. 같은 버전으로 다시 돌리면 같은 숫자가 나옵니다.",
+            yesText: "지우기", cancelText: "취소");
+        if (ok != true) return;
+        try
+        {
+            await Api.DeleteEvaluationAsync(run.Id);
+            if (_open?.Run.Id == run.Id) _open = null;
+            await RefreshAsync();
+        }
+        catch (MlopsApiException ex) { Snackbar.Add(ex.Describe(), Severity.Error); }
+    }
+
+    public void Dispose() => _poll?.Dispose();
+}

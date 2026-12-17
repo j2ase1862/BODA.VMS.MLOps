@@ -227,11 +227,21 @@ public sealed class ModelRegistryService(
         foreach (var job in await db.TrainingJobs.Where(j => j.ResultModelVersionId == versionId).ToListAsync(ct))
             job.ResultModelVersionId = null;
 
+        // 이 버전을 채점한 평가도 함께 간다 — 채점한 대상이 없어진 숫자는 물을 데가 없다. 결과 파일은 아래에서 지운다.
+        var evaluations = await db.EvaluationRuns.Where(r => r.ModelVersionId == versionId).ToListAsync(ct);
+        db.EvaluationRuns.RemoveRange(evaluations);
+
         db.ModelStageHistories.RemoveRange(db.ModelStageHistories.Where(h => h.ModelVersionId == versionId));
         db.ModelVersions.Remove(version);
         audit.Record(AuditService.Model, "VersionDeleted", user.Name, versionId.ToString(),
             new { version.ModelId, version.Number, stage = version.Stage, version.Sha256 });
         await db.SaveChangesAsync(ct);
+
+        foreach (var key in evaluations.Select(r => r.ResultKey).OfType<string>())
+        {
+            try { await storage.DeleteAsync(key, ct); }
+            catch (Exception ex) { logger.LogWarning(ex, "평가 결과 파일 삭제 실패 {Key}", key); }
+        }
 
         if (!await db.ModelVersions.AnyAsync(v => v.ArtifactKey == version.ArtifactKey, ct))
         {

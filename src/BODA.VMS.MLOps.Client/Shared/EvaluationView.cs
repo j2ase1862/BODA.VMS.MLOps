@@ -1,0 +1,81 @@
+using BODA.VMS.MLOps.Contracts.Datasets;
+using BODA.VMS.MLOps.Contracts.Models;
+using BODA.VMS.MLOps.Core.Domain;
+using MudBlazor;
+
+namespace BODA.VMS.MLOps.Client.Shared;
+
+/// <summary>
+/// [평가] 화면이 숫자를 읽어 주는 방식 (순수 계산). 화면은 서버가 채점한 결과를 그대로 보여 주고,
+/// 여기서는 그 숫자를 어디까지 믿어도 되는지를 말로 덧붙인다.
+/// </summary>
+public static class EvaluationView
+{
+    public static string ThumbUrl(Guid imageId) => $"/api/images/{imageId}/thumb";
+    public static string ViewUrl(Guid imageId) => $"/api/images/{imageId}/view";
+
+    public static string StateText(EvaluationState s) => s switch
+    {
+        EvaluationState.Queued => "대기",
+        EvaluationState.Running => "채점 중",
+        EvaluationState.Succeeded => "끝",
+        _ => "실패",
+    };
+
+    public static Color StateColor(EvaluationState s) => s switch
+    {
+        EvaluationState.Queued => Color.Default,
+        EvaluationState.Running => Color.Info,
+        EvaluationState.Succeeded => Color.Success,
+        _ => Color.Error,
+    };
+
+    public static string Percent(double? ratio, string format = "0.0") => ratio is { } r ? (r * 100).ToString(format) + "%" : "—";
+
+    /// <summary>판에 그 분할의 사진이 몇 장 굳었는지 (매니페스트의 분할 이름은 소문자)</summary>
+    public static int SplitCount(DatasetVersionDto version, DatasetSplit split) =>
+        version.SplitCounts is { } counts && counts.TryGetValue(split.ToString().ToLowerInvariant(), out int n) ? n : 0;
+
+    /// <summary>
+    /// 채점한 수가 적을 때 덧붙이는 말. 20장에서 한 장은 5%p 다 — 95% 와 100% 의 차이가 사진 한 장이다.
+    /// 그 사실을 숫자 옆에 적어 두지 않으면 사람은 소수점 첫째 자리까지 믿는다.
+    /// </summary>
+    /// <param name="unit">"장" 또는 "줄"</param>
+    public static string? SampleNote(int scored, string unit)
+    {
+        if (scored <= 0 || scored >= 200) return null;
+        double step = 100.0 / scored;
+        return $"채점한 것이 {scored}{unit}이라 한 {unit}이 {step:0.#}%p 입니다 — 이보다 작은 차이는 우연일 수 있습니다. " +
+               $"시험 사진을 늘리면 숫자를 더 믿을 수 있습니다.";
+    }
+
+    /// <summary>검증 분할로 돌린 평가에 붙이는 경고 — 그 사진으로 가장 좋은 시점을 골랐으므로 실제보다 좋게 나온다</summary>
+    public static string? SplitNote(DatasetSplit split) => split == DatasetSplit.Val
+        ? "검증 사진으로 채점했습니다. 학습 도중 이 사진으로 가장 좋은 시점을 골랐으므로 모델이 이미 본 사진이고, 숫자가 실제보다 좋게 나옵니다. 라인에 내보낼지는 시험 사진으로 보세요."
+        : null;
+
+    /// <summary>
+    /// 혼동 행렬 칸의 바탕 — 그 줄(정답)에서 차지하는 몫만큼 짙어진다. 대각선(맞음)은 초록, 나머지(틀림)는 빨강.
+    /// 0 인 칸은 비워 둔다: 틀린 칸이 눈에 띄어야 한다.
+    /// </summary>
+    public static string CellStyle(int count, int rowTotal, bool diagonal)
+    {
+        if (count <= 0 || rowTotal <= 0) return "text-align:center; color:var(--mud-palette-text-disabled)";
+        double alpha = Math.Round(0.12 + 0.48 * count / rowTotal, 2);
+        string tone = diagonal ? "success" : "error";
+        return FormattableString.Invariant(
+            $"text-align:center; font-weight:600; background:rgba(var(--mud-palette-{tone}-rgb), {alpha})");
+    }
+
+    /// <summary>OCR — 읽은 자리의 테두리 (0~1 정규화 → %)</summary>
+    public static string BoxStyle(EvaluationItemDto item) => item is { X: { } x, Y: { } y, W: { } w, H: { } h }
+        ? FormattableString.Invariant(
+            $"position:absolute; left:{x * 100:0.###}%; top:{y * 100:0.###}%; width:{w * 100:0.###}%; height:{h * 100:0.###}%; ") +
+          $"border:2px solid var(--mud-palette-{(item.Correct ? "success" : "error")}); box-sizing:border-box; pointer-events:none"
+        : "display:none";
+
+    /// <summary>채점한 것 하나를 한 줄로 — 분류: "정답 defect → 모델 good (0.67)", OCR: "정답 AB 7 → 읽음 AB 1 (80%)"</summary>
+    public static string ItemText(EvaluationItemDto item, TaskType task) => task == TaskType.Ocr
+        ? $"정답 {item.Expected} → 읽음 {(item.Predicted.Length == 0 ? "(못 읽음)" : item.Predicted)} ({item.Score * 100:0}%)"
+        : $"정답 {item.Expected} → 모델 {item.Predicted} ({item.Score:0.00})";
+}

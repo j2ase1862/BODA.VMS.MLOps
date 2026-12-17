@@ -1,0 +1,231 @@
+using System.Net;
+using System.Net.Http.Json;
+using BODA.VMS.MLOps.Contracts;
+using BODA.VMS.MLOps.Contracts.Datasets;
+using BODA.VMS.MLOps.Contracts.Models;
+using BODA.VMS.MLOps.Core.Domain;
+using BODA.VMS.MLOps.Tests.TestAssets;
+using FluentAssertions;
+using static BODA.VMS.MLOps.Tests.Server.MlopsApiFactory;
+
+namespace BODA.VMS.MLOps.Tests.Server;
+
+/// <summary>
+/// 평가 — 모델 버전을 굳은 판의 시험 사진에 돌려 정답과 견준다.
+///
+/// <para>스텁 모델은 무엇을 넣어도 같은 답을 낸다 (분류: 로짓 (2,0,1) → 첫 클래스, OCR: "AB 1" · 신뢰도 0.8).
+/// 그래서 여기서 보는 것은 추론이 아니라 채점이다 — 어느 사진을, 어느 정답과, 어떻게 세는가.
+/// 추론이 라인과 같은 답을 내는지는 실제 모델 시험(<c>PpOcrTryInferenceTests</c> 등)이 본다.</para>
+/// </summary>
+public class EvaluationApiTests : IClassFixture<MlopsApiFactory>
+{
+    private readonly MlopsApiFactory _f;
+    public EvaluationApiTests(MlopsApiFactory f) => _f = f;
+
+    private static async Task<ModelVersionDto> VersionAsync(HttpClient eng, string stub, TaskType task, string[] classes)
+    {
+        var model = await CreateModelAsync(eng, $"ev-{Guid.NewGuid():N}"[..14], task, classes);
+        var upload = await UploadVersionAsync(eng, model.Id, OnnxStubs.Bytes(stub), new VersionUploadMeta(Classes: classes));
+        upload.StatusCode.Should().Be(HttpStatusCode.Created, await upload.Content.ReadAsStringAsync());
+        return (await upload.Content.ReadFromJsonAsync<ModelVersionDto>(Json))!;
+    }
+
+    private static async Task<DatasetDto> DatasetAsync(HttpClient eng, TaskType task, string[] classes) =>
+        (await (await eng.PostAsJsonAsync("/api/datasets", new CreateDatasetRequest($"ev-{Guid.NewGuid():N}"[..14], task, classes), Json))
+            .Content.ReadFromJsonAsync<DatasetDto>(Json))!;
+
+    private static async Task LabelAsync(HttpClient eng, Guid datasetId, Guid imageId, params AnnotationDto[] labels) =>
+        (await eng.PutAsJsonAsync($"/api/datasets/{datasetId}/images/{imageId}/labels", new SaveLabelsRequest(labels, true), Json))
+            .EnsureSuccessStatusCode();
+
+    private static async Task SplitAsync(HttpClient eng, Guid datasetId, DatasetSplit to, params Guid[] ids) =>
+        (await eng.PostAsJsonAsync($"/api/datasets/{datasetId}/split", new SetSplitRequest(ids, to), Json)).EnsureSuccessStatusCode();
+
+    private static async Task<DatasetVersionDto> SnapshotAsync(HttpClient eng, Guid datasetId)
+    {
+        var res = await eng.PostAsJsonAsync($"/api/datasets/{datasetId}/versions", new CreateSnapshotRequest(), Json);
+        res.StatusCode.Should().Be(HttpStatusCode.Created, await res.Content.ReadAsStringAsync());
+        return (await res.Content.ReadFromJsonAsync<DatasetVersionDto>(Json))!;
+    }
+
+    /// <summary>평가를 걸고 끝날 때까지 기다린다 — 서버 안의 대기열에서 돈다</summary>
+    private static async Task<EvaluationDetailDto> EvaluateAsync(HttpClient eng, Guid versionId, Guid datasetVersionId, DatasetSplit split = DatasetSplit.Test)
+    {
+        var res = await eng.PostAsJsonAsync($"/api/model-versions/{versionId}/evaluations", new CreateEvaluationRequest(datasetVersionId, split), Json);
+        res.StatusCode.Should().Be(HttpStatusCode.Accepted, await res.Content.ReadAsStringAsync());
+        var queued = (await res.Content.ReadFromJsonAsync<EvaluationDto>(Json))!;
+        return await WaitAsync(eng, queued.Id);
+    }
+
+    private static async Task<EvaluationDetailDto> WaitAsync(HttpClient eng, Guid runId)
+    {
+        for (int i = 0; i < 300; i++)
+        {
+            var detail = (await eng.GetFromJsonAsync<EvaluationDetailDto>($"/api/evaluations/{runId}", Json))!;
+            if (detail.Run.State is EvaluationState.Succeeded or EvaluationState.Failed) return detail;
+            await Task.Delay(100);
+        }
+        throw new TimeoutException("평가가 30초 안에 끝나지 않았습니다");
+    }
+
+    [Fact]
+    public async Task 분류는_시험_사진만_판에_굳은_라벨로_채점한다()
+    {
+        var eng = await _f.EngineerAsync();
+        string[] classes = ["good", "defect", "other"];
+        var version = await VersionAsync(eng, OnnxStubs.ClassifierStub, TaskType.Classification, classes);   // 언제나 "good"
+        var dataset = await DatasetAsync(eng, TaskType.Classification, classes);
+        var ids = await ModelTryTests.UploadImagesAsync(eng, 6, seed: 9600);
+        await eng.PostAsJsonAsync($"/api/datasets/{dataset.Id}/images", new AddImagesRequest(ids), Json);
+        // 학습 2 (둘 다 defect — 채점에 섞이면 정확도가 떨어진다) · 검증 1 (defect) · 시험 3 (good · good · defect)
+        string[] truth = ["defect", "defect", "defect", "good", "good", "defect"];
+        for (int i = 0; i < ids.Length; i++)
+            await LabelAsync(eng, dataset.Id, ids[i], new AnnotationDto(AnnotationShape.Classification, truth[i]));
+        await SplitAsync(eng, dataset.Id, DatasetSplit.Val, ids[2]);
+        await SplitAsync(eng, dataset.Id, DatasetSplit.Test, ids[3], ids[4], ids[5]);
+        var frozen = await SnapshotAsync(eng, dataset.Id);
+
+        // 판을 뜬 뒤 라벨을 고친다 — 그 판의 정답은 그대로여야 한다 (같은 판은 언제 돌려도 같은 답)
+        await LabelAsync(eng, dataset.Id, ids[5], new AnnotationDto(AnnotationShape.Classification, "good"));
+
+        var detail = await EvaluateAsync(eng, version.Id, frozen.Id);
+
+        detail.Run.State.Should().Be(EvaluationState.Succeeded, detail.Run.Error);
+        (detail.Run.Total, detail.Run.Done, detail.Run.Split, detail.Run.TaskType).Should().Be((3, 3, DatasetSplit.Test, TaskType.Classification));
+        detail.Run.Metrics["accuracy"].Should().BeApproximately(2 / 3d, 1e-9);
+        detail.Run.Metrics["recall:defect"].Should().Be(0, "시험의 불량 1장을 good 이라고 했다");
+        detail.Run.Metrics["recall:good"].Should().Be(1);
+        detail.Run.Headline.Should().Contain("2/3장");
+
+        var result = detail.Result!;
+        result.Classes.Should().Equal(classes);
+        result.Confusion![0].Should().Equal(2, 0, 0);
+        result.Confusion[1].Should().Equal(1, 0, 0);
+        result.PerClass!.Single(c => c.Name == "defect").Precision.Should().BeNull();
+        result.Items.Should().HaveCount(3);
+        // 틀린 것이 맨 앞
+        result.Items[0].Should().Match<EvaluationItemDto>(i => i.ImageId == ids[5] && i.Expected == "defect" && i.Predicted == "good" && !i.Correct);
+        result.Items[0].Score.Should().BeApproximately(Math.Exp(2) / (Math.Exp(2) + 1 + Math.Exp(1)), 1e-3);
+
+        // 검증으로도 돌릴 수 있다 — 그 숫자는 모델이 본 사진의 것이다
+        var val = await EvaluateAsync(eng, version.Id, frozen.Id, DatasetSplit.Val);
+        (val.Run.Total, val.Run.Metrics["accuracy"]).Should().Be((1, 0d));
+
+        // 목록은 새것이 위
+        var list = (await eng.GetFromJsonAsync<List<EvaluationDto>>($"/api/model-versions/{version.Id}/evaluations", Json))!;
+        list.Select(r => r.Split).Should().BeEquivalentTo([DatasetSplit.Val, DatasetSplit.Test]);
+        list.Should().OnlyContain(r => r.DatasetVersionName == frozen.Name && r.ModelVersionNumber == version.Number);
+    }
+
+    [Fact]
+    public async Task OCR_은_글자_상자마다_읽어_줄_정확도와_글자_오류율을_낸다()
+    {
+        var eng = await _f.EngineerAsync();
+        var version = await VersionAsync(eng, OnnxStubs.PpOcrRecReadsStub, TaskType.Ocr, ["text"]);   // 언제나 "AB 1"
+        var dataset = await DatasetAsync(eng, TaskType.Ocr, ["text"]);
+        var ids = await ModelTryTests.UploadImagesAsync(eng, 3, seed: 9700);
+        await eng.PostAsJsonAsync($"/api/datasets/{dataset.Id}/images", new AddImagesRequest(ids), Json);
+        await LabelAsync(eng, dataset.Id, ids[0], new AnnotationDto(AnnotationShape.Text, "text", 0.1, 0.1, 0.6, 0.2, Text: "ZZZZ"));   // 학습
+        await LabelAsync(eng, dataset.Id, ids[1],
+            new AnnotationDto(AnnotationShape.Text, "text", 0.1, 0.1, 0.6, 0.2, Text: "AB 1"),
+            new AnnotationDto(AnnotationShape.Text, "text", 0.1, 0.6, 0.6, 0.2, Text: "AB 7"));
+        await LabelAsync(eng, dataset.Id, ids[2], new AnnotationDto(AnnotationShape.Text, "text", 0.2, 0.2, 0.5, 0.3, Text: "AB 1"));
+        await SplitAsync(eng, dataset.Id, DatasetSplit.Test, ids[1], ids[2]);
+        var frozen = await SnapshotAsync(eng, dataset.Id);
+
+        var detail = await EvaluateAsync(eng, version.Id, frozen.Id);
+
+        detail.Run.State.Should().Be(EvaluationState.Succeeded, detail.Run.Error);
+        detail.Run.Total.Should().Be(2, "진행은 사진 수로 센다");
+        detail.Run.Metrics["lines"].Should().Be(3);
+        detail.Run.Metrics["lineAccuracy"].Should().BeApproximately(2 / 3d, 1e-9);
+        detail.Run.Metrics["charErrorRate"].Should().BeApproximately(1 / 12d, 1e-9);
+        detail.Run.Headline.Should().Contain("2/3줄");
+
+        var result = detail.Result!;
+        result.CharPairs.Should().Equal(new EvaluationCharPairDto("7", "1", 1));
+        var wrong = result.Items[0];
+        (wrong.ImageId, wrong.Expected, wrong.Predicted, wrong.Correct).Should().Be((ids[1], "AB 7", "AB 1", false));
+        (wrong.X, wrong.Y, wrong.W, wrong.H).Should().Be((0.1, 0.6, 0.6, 0.2));
+        wrong.Score.Should().BeApproximately(0.8, 1e-4);
+        result.Items.Skip(1).Should().OnlyContain(i => i.Correct);
+    }
+
+    [Fact]
+    public async Task 채점할_수_없는_요청은_이유를_말하며_거절한다()
+    {
+        var eng = await _f.EngineerAsync();
+        string[] classes = ["good", "defect", "other"];
+        var version = await VersionAsync(eng, OnnxStubs.ClassifierStub, TaskType.Classification, classes);
+        var dataset = await DatasetAsync(eng, TaskType.Classification, classes);
+        var ids = await ModelTryTests.UploadImagesAsync(eng, 2, seed: 9800);
+        await eng.PostAsJsonAsync($"/api/datasets/{dataset.Id}/images", new AddImagesRequest(ids), Json);
+        foreach (var id in ids) await LabelAsync(eng, dataset.Id, id, new AnnotationDto(AnnotationShape.Classification, "good"));
+        var noTest = await SnapshotAsync(eng, dataset.Id);   // 둘 다 학습
+
+        async Task<string> RefusedAsync(Guid versionId, CreateEvaluationRequest req, HttpStatusCode code = HttpStatusCode.BadRequest)
+        {
+            var res = await eng.PostAsJsonAsync($"/api/model-versions/{versionId}/evaluations", req, Json);
+            res.StatusCode.Should().Be(code, await res.Content.ReadAsStringAsync());
+            return (await ErrorAsync(res))!.Message;
+        }
+
+        // 시험 사진이 없는 판 — 어떻게 만드는지까지 말한다
+        (await RefusedAsync(version.Id, new CreateEvaluationRequest(noTest.Id))).Should().Contain("시험 사진이 없습니다").And.Contain("자동 분할");
+        // 학습 사진으로는 채점하지 않는다
+        (await RefusedAsync(version.Id, new CreateEvaluationRequest(noTest.Id, DatasetSplit.Train))).Should().Contain("학습 사진으로는 채점하지 않습니다");
+        // 유형이 다른 판
+        var ocr = await DatasetAsync(eng, TaskType.Ocr, ["text"]);
+        var ocrIds = await ModelTryTests.UploadImagesAsync(eng, 1, seed: 9810);
+        await eng.PostAsJsonAsync($"/api/datasets/{ocr.Id}/images", new AddImagesRequest(ocrIds, DatasetSplit.Test), Json);
+        await LabelAsync(eng, ocr.Id, ocrIds[0], new AnnotationDto(AnnotationShape.Text, "text", 0.1, 0.1, 0.6, 0.2, Text: "A"));
+        var ocrVersion = await SnapshotAsync(eng, ocr.Id);
+        (await RefusedAsync(version.Id, new CreateEvaluationRequest(ocrVersion.Id))).Should().Contain("Ocr");
+        // 밖에서 올린 판 — 사진별 정답이 서버에 없다
+        var uploaded = await UploadDatasetAsync(eng, $"ev-up-{Guid.NewGuid():N}"[..14], TaskType.Classification, "imagefolder");
+        (await RefusedAsync(version.Id, new CreateEvaluationRequest(uploaded.Id))).Should().Contain("밖에서 올린");
+        // 아직 채점을 지원하지 않는 유형 (이상탐지) — 그럴듯한 숫자를 내느니 거절한다
+        var anomaly = await VersionAsync(eng, OnnxStubs.AnomalyStub, TaskType.Anomaly, ["good", "defect"]);
+        (await RefusedAsync(anomaly.Id, new CreateEvaluationRequest(noTest.Id))).Should().Contain("아직 평가할 수 없습니다");
+        // 없는 것
+        await RefusedAsync(Guid.NewGuid(), new CreateEvaluationRequest(noTest.Id), HttpStatusCode.NotFound);
+        await RefusedAsync(version.Id, new CreateEvaluationRequest(Guid.NewGuid()), HttpStatusCode.NotFound);
+
+        // 평가는 승격을 정하는 사람이 돌린다
+        var labeler = await _f.ClientAsAsync("labeler-ev", "Labeler");
+        (await labeler.PostAsJsonAsync($"/api/model-versions/{version.Id}/evaluations", new CreateEvaluationRequest(noTest.Id), Json))
+            .StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await labeler.GetAsync($"/api/model-versions/{version.Id}/evaluations")).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+    }
+
+    [Fact]
+    public async Task 평가는_판을_붙잡고_모델_버전을_지우면_함께_지워진다()
+    {
+        var eng = await _f.EngineerAsync();
+        string[] classes = ["good", "defect", "other"];
+        var version = await VersionAsync(eng, OnnxStubs.ClassifierStub, TaskType.Classification, classes);
+        var dataset = await DatasetAsync(eng, TaskType.Classification, classes);
+        var ids = await ModelTryTests.UploadImagesAsync(eng, 2, seed: 9900);
+        await eng.PostAsJsonAsync($"/api/datasets/{dataset.Id}/images", new AddImagesRequest(ids, DatasetSplit.Test), Json);
+        foreach (var id in ids) await LabelAsync(eng, dataset.Id, id, new AnnotationDto(AnnotationShape.Classification, "good"));
+        var frozen = await SnapshotAsync(eng, dataset.Id);
+        var first = await EvaluateAsync(eng, version.Id, frozen.Id);
+        var second = await EvaluateAsync(eng, version.Id, frozen.Id);
+        first.Run.Metrics["accuracy"].Should().Be(1);
+
+        // 판이 없어지면 그 점수가 어느 사진으로 나온 것인지 되짚을 수 없다
+        var blocked = await eng.DeleteAsync($"/api/dataset-versions/{frozen.Id}");
+        blocked.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        (await ErrorAsync(blocked))!.Message.Should().Contain("평가");
+
+        // 평가 하나를 지운다
+        (await eng.DeleteAsync($"/api/evaluations/{first.Run.Id}")).StatusCode.Should().Be(HttpStatusCode.NoContent);
+        (await eng.GetAsync($"/api/evaluations/{first.Run.Id}")).StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await eng.DeleteAsync($"/api/dataset-versions/{frozen.Id}")).StatusCode.Should().Be(HttpStatusCode.Conflict, "하나가 더 남았다");
+
+        // 모델 버전을 지우면 남은 평가도 함께 가고, 판이 풀린다
+        (await eng.DeleteAsync($"/api/model-versions/{version.Id}")).StatusCode.Should().Be(HttpStatusCode.NoContent);
+        (await eng.GetAsync($"/api/evaluations/{second.Run.Id}")).StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await eng.DeleteAsync($"/api/dataset-versions/{frozen.Id}")).StatusCode.Should().Be(HttpStatusCode.NoContent);
+    }
+}
