@@ -83,3 +83,62 @@ public static class EvaluationSupport
         _ => false,
     };
 }
+
+/// <summary>견준 것 하나 — 이 버전과 기준(운영) 버전이 그 사진(또는 글자 줄)에 각각 무엇이라고 했는지</summary>
+public sealed record EvaluationComparedItemDto(Guid ImageId, string Candidate, string Baseline);
+
+/// <summary>
+/// 같은 판 · 같은 분할로 채점한 운영 버전과의 차이. 점수 두 개를 나란히 두는 것으로는 보이지 않는 것 —
+/// <b>운영은 맞혔는데 이 버전이 틀린 것</b>(바꾸면 새로 생기는 문제)을 따로 센다.
+/// </summary>
+/// <param name="BaselineVersionId">견줄 운영 버전. 운영 버전이 없거나 이 버전이 곧 운영이면 null</param>
+/// <param name="BaselineRun">운영 버전을 같은 판 · 같은 분할로 채점한 평가. 아직 돌린 적이 없으면 null — 그때는 아래 숫자가 모두 0 이다</param>
+/// <param name="Regressed">운영은 맞혔는데 이 버전이 틀린 것의 수</param>
+/// <param name="Fixed">운영은 틀렸는데 이 버전이 맞힌 것의 수</param>
+/// <param name="RegressedItems">운영은 맞혔는데 이 버전이 틀린 것들 (앞의 일부)</param>
+public sealed record EvaluationComparisonDto(
+    Guid? BaselineVersionId, int? BaselineVersionNumber, EvaluationDto? BaselineRun,
+    int Compared, int Regressed, int Fixed, int BothWrong, IReadOnlyList<EvaluationComparedItemDto> RegressedItems);
+
+/// <summary>
+/// 승격을 누르는 사람에게 보여 줄 한 줄 — 이 버전을 시험 사진으로 평가한 적이 있는지, 있다면 결과와 운영과의 차이.
+/// 이것으로 승격을 막지 않는다. 보여 주기만 한다.
+/// </summary>
+/// <param name="Latest">가장 최근에 끝난 평가 (시험 분할의 것이 있으면 그것을 먼저). 없으면 null</param>
+public sealed record EvaluationSummaryDto(EvaluationDto? Latest, EvaluationComparisonDto? Comparison);
+
+/// <summary>
+/// 평가 결과에서 "채점한 것 하나하나가 맞았는가" 를 꺼낸다 — 두 버전을 견줄 때 서버와 화면이 같은 기준을 쓴다.
+/// 분류 · 이상탐지는 사진, OCR 은 사진의 글자 상자, 검출 · 분할은 사진(놓침도 헛검출도 없어야 맞은 것)이 한 단위다.
+/// </summary>
+public static class EvaluationVerdicts
+{
+    public sealed record Verdict(string Key, Guid ImageId, bool Correct, string Text);
+
+    public static List<Core.Evaluation.EvalImage> ToEvalImages(EvaluationResultDto result) =>
+        (result.Images ?? []).Select(i => new Core.Evaluation.EvalImage(i.ImageId,
+            i.Truth.Select(b => new Core.Evaluation.EvalBox(b.ClassName, new Core.Labeling.NormBox(b.X, b.Y, b.W, b.H))).ToList(),
+            i.Found.Select(b => new Core.Evaluation.EvalBox(b.ClassName, new Core.Labeling.NormBox(b.X, b.Y, b.W, b.H), b.Score ?? 0)).ToList())).ToList();
+
+    /// <summary>대표 문턱(그 평가의 목록에 보이는 숫자를 낸 문턱)에서의 판정</summary>
+    public static List<Verdict> Of(EvaluationResultDto result, TaskType task)
+    {
+        if (result.Images is not null)
+        {
+            var images = ToEvalImages(result);
+            var report = Core.Evaluation.DetectionMetrics.Build(result.Classes ?? [], images, result.Confidence ?? 0.25,
+                averagePrecision: new Dictionary<string, double?>());   // AP 는 여기서 쓰지 않는다
+            return report.Images.Select(r => new Verdict(r.ImageId.ToString("N"), r.ImageId, r.Missed == 0 && r.False == 0,
+                r.Missed == 0 && r.False == 0 ? $"모두 맞음 ({r.Matched}개)" : $"놓침 {r.Missed} · 헛검출 {r.False}")).ToList();
+        }
+        return result.Items.Select(i => new Verdict(
+            i.X is null ? i.ImageId.ToString("N") : FormattableString.Invariant($"{i.ImageId:N}:{i.X:0.####},{i.Y:0.####},{i.W:0.####},{i.H:0.####}"),
+            i.ImageId, i.Correct,
+            task switch
+            {
+                TaskType.Anomaly => $"정답 {i.Expected} · 점수 {i.Score:0.000} → {(i.Predicted == "anomaly" ? "이상" : "정상")}",
+                TaskType.Ocr => $"정답 {i.Expected} → {(i.Predicted.Length == 0 ? "(못 읽음)" : i.Predicted)}",
+                _ => $"정답 {i.Expected} → {i.Predicted} ({i.Score:0.00})",
+            })).ToList();
+    }
+}

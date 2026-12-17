@@ -58,4 +58,37 @@ public class EvaluationViewTests
             .Should().Contain("left:10%").And.Contain("top:60%").And.Contain("error");
         EvaluationView.BoxStyle(new EvaluationItemDto(id, "a", "a", 0.5, true)).Should().Be("display:none");
     }
+
+    private static EvaluationDto Run(DatasetSplit split) => new(Guid.NewGuid(), Guid.NewGuid(), 2, Guid.NewGuid(), "판 v3", split, TaskType.Classification,
+        EvaluationState.Succeeded, 40, 40, new Dictionary<string, double>(), "정확도 97.5% (39/40장)", null, "me", DateTime.UtcNow, DateTime.UtcNow);
+
+    private static EvaluationComparisonDto Against(int regressed, int corrected, bool evaluated = true) =>
+        new(Guid.NewGuid(), 1, evaluated ? Run(DatasetSplit.Test) : null, evaluated ? 40 : 0, regressed, corrected, 0, []);
+
+    [Fact]
+    public void 승격_창의_한_줄은_평가가_없으면_그_사실을_경고하되_막는다는_말은_하지_않는다()
+    {
+        var (warn, text) = EvaluationView.PromotionNote(new EvaluationSummaryDto(null, null));
+        warn.Should().BeTrue();
+        text.Should().Contain("평가한 적이 없습니다").And.Contain("승격은 그대로 할 수 있습니다");
+    }
+
+    [Fact]
+    public void 승격_창의_한_줄은_검증으로_낸_숫자와_운영보다_새로_틀린_것을_경고한다()
+    {
+        EvaluationView.PromotionNote(new EvaluationSummaryDto(Run(DatasetSplit.Val), null))
+            .Should().Match<(bool Warn, string Text)>(n => n.Warn && n.Text.Contains("검증 사진으로 낸 숫자"));
+
+        // 시험으로 평가했고 운영 버전이 없다 — 경고할 것이 없다
+        EvaluationView.PromotionNote(new EvaluationSummaryDto(Run(DatasetSplit.Test), new(null, null, null, 0, 0, 0, 0, [])))
+            .Should().Match<(bool Warn, string Text)>(n => !n.Warn && n.Text.Contains("판 v3 · 시험 40장") && n.Text.Contains("97.5%"));
+
+        EvaluationView.PromotionNote(new EvaluationSummaryDto(Run(DatasetSplit.Test), Against(regressed: 2, corrected: 3)))
+            .Should().Match<(bool Warn, string Text)>(n => n.Warn && n.Text.Contains("운영은 맞혔는데 이 버전이 틀린 것 2개") && n.Text.Contains("맞힌 것 3개"));
+        EvaluationView.PromotionNote(new EvaluationSummaryDto(Run(DatasetSplit.Test), Against(regressed: 0, corrected: 3))).Warn.Should().BeFalse();
+        EvaluationView.PromotionNote(new EvaluationSummaryDto(Run(DatasetSplit.Test), Against(0, 0)))
+            .Text.Should().Contain("맞고 틀린 것이 같습니다");
+        EvaluationView.PromotionNote(new EvaluationSummaryDto(Run(DatasetSplit.Test), Against(0, 0, evaluated: false)))
+            .Should().Match<(bool Warn, string Text)>(n => !n.Warn && n.Text.Contains("견줄 수 없습니다"));
+    }
 }

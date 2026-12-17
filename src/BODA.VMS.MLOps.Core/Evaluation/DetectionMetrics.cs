@@ -96,8 +96,9 @@ public static class DetectionMetrics
                 truthMatched.Count(m => !m), foundMatched.Count(m => m == false), truthMatched, foundMatched));
         }
 
+        // 넘겨받은 것이 있으면 다시 세지 않는다 — 거기 없는 클래스는 null (AP 를 쓰지 않는 호출이 빈 표를 넘긴다)
         var ap = names.ToDictionary(n => n,
-            n => averagePrecision is not null && averagePrecision.TryGetValue(n, out var known) ? known : AveragePrecision(images, n, matchIou),
+            n => averagePrecision is not null ? averagePrecision.GetValueOrDefault(n) : AveragePrecision(images, n, matchIou),
             StringComparer.Ordinal);
         var perClass = names.Select(n => new DetectionClassStat(n, truth[n], found[n], matched[n], ap[n])).ToList();
         var scored = perClass.Where(c => c.AveragePrecision is not null).Select(c => c.AveragePrecision!.Value).ToList();

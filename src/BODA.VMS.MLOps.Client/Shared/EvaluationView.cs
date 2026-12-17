@@ -76,13 +76,37 @@ public static class EvaluationView
           $"border:2px solid var(--mud-palette-{(item.Correct ? "success" : "error")}); box-sizing:border-box; pointer-events:none"
         : "display:none";
 
+    // ───────────── 운영 버전과 견주기 ─────────────
+
+    /// <summary>
+    /// 승격 창의 한 줄 — 평가한 적이 없으면 그 사실을, 있으면 결과와 운영과의 차이를 말한다.
+    /// <c>Warn</c> 이 참이면 눈에 띄게 보여 준다. <b>어느 경우에도 승격을 막지 않는다</b> — 라인에 내보낼지는 사람이 정한다.
+    /// </summary>
+    public static (bool Warn, string Text) PromotionNote(EvaluationSummaryDto summary)
+    {
+        if (summary.Latest is not { } latest)
+            return (true, "이 버전은 시험 사진으로 평가한 적이 없습니다. 모델 화면의 지표는 학습 때의 검증 점수라 실제보다 좋게 나옵니다 — " +
+                          "버전 행의 [평가] 로 먼저 확인하는 것을 권합니다. 승격은 그대로 할 수 있습니다.");
+
+        string head = $"{latest.DatasetVersionName} · {Display.SplitText(latest.Split)} {latest.Total}장 — {latest.Headline}";
+        if (latest.Split != DatasetSplit.Test)
+            return (true, head + ". 시험이 아니라 검증 사진으로 낸 숫자입니다 (모델이 이미 본 사진이라 실제보다 좋게 나옵니다).");
+        return summary.Comparison is { } c && ComparisonNote(c) is { } note ? (c.Regressed > 0, head + ". " + note) : (false, head + ".");
+    }
+
+    /// <summary>운영 버전과의 차이를 한 줄로. 운영 버전이 없으면 null.</summary>
+    public static string? ComparisonNote(EvaluationComparisonDto c)
+    {
+        if (c.BaselineVersionNumber is not { } number) return null;
+        if (c.BaselineRun is null) return $"운영 v{number} 은 같은 데이터셋 버전으로 평가한 적이 없어 견줄 수 없습니다.";
+        if (c.Regressed == 0 && c.Fixed == 0) return $"운영 v{number} 과 맞고 틀린 것이 같습니다 ({c.Compared}개를 견줌).";
+        return $"운영 v{number} 과 견주면: 운영은 맞혔는데 이 버전이 틀린 것 {c.Regressed}개 · 운영이 틀렸는데 이 버전이 맞힌 것 {c.Fixed}개 ({c.Compared}개를 견줌).";
+    }
+
     // ───────────── 검출 ─────────────
 
     /// <summary>서버가 남긴 상자를 채점 식(<see cref="DetectionMetrics"/>)이 받는 꼴로 — 화면이 문턱을 움직여 다시 셀 때 쓴다</summary>
-    public static List<EvalImage> ToEvalImages(EvaluationResultDto result) =>
-        (result.Images ?? []).Select(i => new EvalImage(i.ImageId,
-            i.Truth.Select(b => new EvalBox(b.ClassName, new NormBox(b.X, b.Y, b.W, b.H))).ToList(),
-            i.Found.Select(b => new EvalBox(b.ClassName, new NormBox(b.X, b.Y, b.W, b.H), b.Score ?? 0)).ToList())).ToList();
+    public static List<EvalImage> ToEvalImages(EvaluationResultDto result) => EvaluationVerdicts.ToEvalImages(result);
 
     /// <summary>사진 한 장의 결과를 한 줄로 — 놓침이 먼저 (불량 검출이라면 고객에게 나가는 쪽이다)</summary>
     public static string DetectionCaption(DetectionImageResult r)

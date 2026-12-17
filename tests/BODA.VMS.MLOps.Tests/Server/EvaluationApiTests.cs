@@ -286,6 +286,97 @@ public class EvaluationApiTests : IClassFixture<MlopsApiFactory>
         BODA.VMS.MLOps.Client.Shared.EvaluationView.MeanMaskIou(detail.Result, raised).Should().Be(image.Found[0].MaskIou);
     }
 
+    /// <summary>
+    /// "AB 1" 을 읽는 스텁의 마지막 시간 칸을 '1'(칸 3)에서 'B'(칸 2)로 옮긴 것 — "AB B" 라고 읽는다.
+    /// 상수 텐서의 마지막 줄(0, 0, 0, 1, 0)을 (0, 0, 1, 0, 0)으로 바꾼다. 길이가 같아 그래프는 그대로다.
+    /// </summary>
+    private static byte[] ReadsLastAsB()
+    {
+        var onnx = OnnxStubs.Bytes(OnnxStubs.PpOcrRecReadsStub);
+        byte[] row = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 0x3F, 0, 0, 0, 0];
+        int at = -1;
+        for (int i = 0; i + row.Length <= onnx.Length; i++)
+            if (onnx.AsSpan(i, row.Length).SequenceEqual(row)) at = i;
+        at.Should().BeGreaterThan(0, "스텁의 상수 텐서에서 마지막 줄을 찾아야 한다");
+        (onnx[at + 8], onnx[at + 9], onnx[at + 10], onnx[at + 11]) = (0, 0, 0x80, 0x3F);
+        (onnx[at + 12], onnx[at + 13], onnx[at + 14], onnx[at + 15]) = (0, 0, 0, 0);
+        return onnx;
+    }
+
+    [Fact]
+    public async Task 운영_버전과_같은_판으로_견줘_운영은_맞혔는데_이_버전이_틀린_것을_센다()
+    {
+        // v1(운영) 은 언제나 "AB 1" 이라고 읽고, v2(후보) 는 마지막 글자를 B 로 읽는다 ("AB B")
+        var eng = await _f.EngineerAsync();
+        var admin = await _f.AdminAsync();
+        var model = await CreateModelAsync(eng, $"ev-cmp-{Guid.NewGuid():N}"[..14], TaskType.Ocr, ["text"]);
+        async Task<ModelVersionDto> UploadAsync(byte[] onnx)
+        {
+            var res = await UploadVersionAsync(eng, model.Id, onnx);
+            res.StatusCode.Should().Be(HttpStatusCode.Created, await res.Content.ReadAsStringAsync());
+            return (await res.Content.ReadFromJsonAsync<ModelVersionDto>(Json))!;
+        }
+        var production = await UploadAsync(OnnxStubs.Bytes(OnnxStubs.PpOcrRecReadsStub));
+        var candidate = await UploadAsync(ReadsLastAsB());
+
+        var dataset = await DatasetAsync(eng, TaskType.Ocr, ["text"]);
+        var ids = await ModelTryTests.UploadImagesAsync(eng, 1, seed: 9995);
+        await eng.PostAsJsonAsync($"/api/datasets/{dataset.Id}/images", new AddImagesRequest(ids, DatasetSplit.Test), Json);
+        await LabelAsync(eng, dataset.Id, ids[0],
+            new AnnotationDto(AnnotationShape.Text, "text", 0.1, 0.1, 0.6, 0.2, Text: "AB 1"),    // 운영은 맞히고 후보는 틀린다
+            new AnnotationDto(AnnotationShape.Text, "text", 0.1, 0.4, 0.6, 0.2, Text: "AB B"),    // 운영은 틀리고 후보는 맞힌다
+            new AnnotationDto(AnnotationShape.Text, "text", 0.1, 0.7, 0.6, 0.2, Text: "AB 7"));   // 둘 다 틀린다
+        var frozen = await SnapshotAsync(eng, dataset.Id);
+
+        Task<EvaluationComparisonDto?> CompareAsync(Guid runId) => eng.GetFromJsonAsync<EvaluationComparisonDto>($"/api/evaluations/{runId}/comparison", Json);
+        Task<EvaluationSummaryDto?> SummaryAsync(Guid versionId) => eng.GetFromJsonAsync<EvaluationSummaryDto>($"/api/model-versions/{versionId}/evaluation-summary", Json);
+
+        // 평가한 적이 없는 버전 — 승격 창은 그 사실을 알려 준다 (막지는 않는다)
+        (await SummaryAsync(candidate.Id))!.Latest.Should().BeNull();
+
+        var mine = await EvaluateAsync(eng, candidate.Id, frozen.Id);
+        mine.Run.State.Should().Be(EvaluationState.Succeeded, mine.Run.Error);
+        mine.Run.Metrics["lineAccuracy"].Should().BeApproximately(1 / 3d, 1e-9);
+
+        // 운영 버전이 아직 없다 — 견줄 대상이 없다
+        (await CompareAsync(mine.Run.Id))!.BaselineVersionNumber.Should().BeNull();
+
+        (await eng.PostAsJsonAsync($"/api/model-versions/{production.Id}/promote", new PromoteRequest(ModelStage.Staging), Json)).EnsureSuccessStatusCode();
+        (await admin.PostAsJsonAsync($"/api/model-versions/{production.Id}/promote", new PromoteRequest(ModelStage.Production), Json)).EnsureSuccessStatusCode();
+
+        // 운영 버전은 있는데 같은 판으로 평가한 적이 없다 — 대상만 알려 준다. 서버가 알아서 돌리지 않는다
+        var pending = (await CompareAsync(mine.Run.Id))!;
+        (pending.BaselineVersionId, pending.BaselineVersionNumber, pending.BaselineRun, pending.Compared).Should().Be((production.Id, production.Number, null, 0));
+        (await eng.GetFromJsonAsync<List<EvaluationDto>>($"/api/model-versions/{production.Id}/evaluations", Json))!.Should().BeEmpty();
+
+        var theirs = await EvaluateAsync(eng, production.Id, frozen.Id);
+        theirs.Run.Metrics["lineAccuracy"].Should().BeApproximately(1 / 3d, 1e-9, "줄 정확도는 두 버전이 같다 — 점수만 보면 차이가 없다");
+
+        var compared = (await CompareAsync(mine.Run.Id))!;
+        compared.BaselineRun!.Id.Should().Be(theirs.Run.Id);
+        (compared.Compared, compared.Regressed, compared.Fixed, compared.BothWrong).Should().Be((3, 1, 1, 1));
+        var regressed = compared.RegressedItems.Should().ContainSingle().Subject;
+        (regressed.ImageId, regressed.Candidate, regressed.Baseline).Should().Be((ids[0], "정답 AB 1 → AB B", "정답 AB 1 → AB 1"));
+
+        // 승격 창의 한 줄에 같은 것이 담긴다
+        var summary = (await SummaryAsync(candidate.Id))!;
+        summary.Latest!.Id.Should().Be(mine.Run.Id);
+        summary.Comparison!.Regressed.Should().Be(1);
+        BODA.VMS.MLOps.Client.Shared.EvaluationView.PromotionNote(summary).Should().Match<(bool Warn, string Text)>(n =>
+            n.Warn && n.Text.Contains("운영은 맞혔는데 이 버전이 틀린 것 1개"));
+
+        // 운영 버전 자신은 견줄 대상이 없다
+        (await CompareAsync(theirs.Run.Id))!.BaselineVersionNumber.Should().BeNull();
+
+        // 그 한 줄이 있어도 승격은 된다 — 막지 않는다
+        (await eng.PostAsJsonAsync($"/api/model-versions/{candidate.Id}/promote", new PromoteRequest(ModelStage.Staging), Json))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var labeler = await _f.ClientAsAsync("labeler-cmp", "Labeler");
+        (await labeler.GetAsync($"/api/evaluations/{mine.Run.Id}/comparison")).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await labeler.GetAsync($"/api/model-versions/{candidate.Id}/evaluation-summary")).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+    }
+
     [Fact]
     public async Task 채점할_수_없는_요청은_이유를_말하며_거절한다()
     {

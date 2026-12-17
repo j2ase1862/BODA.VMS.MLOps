@@ -151,6 +151,61 @@ public sealed class EvaluationService(
             ToDto(run, version.Number, names.GetValueOrDefault(run.DatasetVersionId, "(지워진 버전)"), version.Model.TaskType), result);
     }
 
+    /// <summary>운영은 맞혔는데 이 버전이 틀린 것을 몇 개까지 돌려주는가 — 화면이 사진으로 늘어놓을 만큼</summary>
+    public const int MaxRegressedItems = 60;
+
+    /// <summary>
+    /// 이 평가를, 같은 계열의 운영 버전을 같은 판 · 같은 분할로 채점한 평가와 견준다.
+    /// 운영 버전이 없으면(또는 이 버전이 곧 운영이면) 견줄 대상이 없다. 운영 버전은 있는데 그 판으로 평가한 적이 없으면
+    /// 대상만 알려 준다 — 화면이 "운영 버전도 평가" 를 권한다. 여기서 알아서 돌리지 않는다: 서버 CPU 를 쓰는 일은 사람이 건다.
+    /// </summary>
+    public async Task<EvaluationComparisonDto> CompareAsync(Guid runId, CancellationToken ct)
+    {
+        var detail = await GetAsync(runId, ct);
+        var version = await db.ModelVersions.AsNoTracking().FirstAsync(v => v.Id == detail.Run.ModelVersionId, ct);
+        var production = await db.ModelVersions.AsNoTracking()
+            .Where(v => v.ModelId == version.ModelId && v.Stage == ModelStage.Production && v.Id != version.Id)
+            .OrderByDescending(v => v.Number).FirstOrDefaultAsync(ct);
+        if (production is null) return new EvaluationComparisonDto(null, null, null, 0, 0, 0, 0, []);
+
+        var baselineRun = await db.EvaluationRuns.AsNoTracking()
+            .Where(r => r.ModelVersionId == production.Id && r.DatasetVersionId == detail.Run.DatasetVersionId
+                        && r.Split == detail.Run.Split && r.State == EvaluationState.Succeeded)
+            .OrderByDescending(r => r.CreatedAt).FirstOrDefaultAsync(ct);
+        var baseline = baselineRun is null ? null : await GetAsync(baselineRun.Id, ct);
+        if (baseline?.Result is null || detail.Result is null)
+            return new EvaluationComparisonDto(production.Id, production.Number, null, 0, 0, 0, 0, []);
+
+        var mine = EvaluationVerdicts.Of(detail.Result, detail.Run.TaskType);
+        var theirs = EvaluationVerdicts.Of(baseline.Result, baseline.Run.TaskType);
+        var compared = VersionComparison.Compare(mine.Select(v => (v.Key, v.Correct)), theirs.Select(v => (v.Key, v.Correct)));
+        var mineByKey = mine.GroupBy(v => v.Key).ToDictionary(g => g.Key, g => g.First());
+        var theirsByKey = theirs.GroupBy(v => v.Key).ToDictionary(g => g.Key, g => g.First());
+        return new EvaluationComparisonDto(production.Id, production.Number, baseline.Run,
+            compared.Compared, compared.Regressed.Count, compared.Fixed.Count, compared.BothWrong,
+            compared.Regressed.Take(MaxRegressedItems)
+                .Select(k => new EvaluationComparedItemDto(mineByKey[k].ImageId, mineByKey[k].Text, theirsByKey[k].Text)).ToList());
+    }
+
+    /// <summary>
+    /// 승격 창에 보여 줄 한 줄 — 이 버전의 가장 최근 평가(시험 분할의 것을 먼저)와 운영과의 차이.
+    /// 평가가 없으면 Latest 가 null 이다. 그것으로 승격을 막지 않는다 — 화면이 알려 주기만 한다.
+    /// </summary>
+    public async Task<EvaluationSummaryDto> SummaryAsync(Guid modelVersionId, CancellationToken ct)
+    {
+        var version = await db.ModelVersions.AsNoTracking().Include(v => v.Model).FirstOrDefaultAsync(v => v.Id == modelVersionId, ct)
+                      ?? throw ApiException.NotFound("모델 버전");
+        var runs = await db.EvaluationRuns.AsNoTracking()
+            .Where(r => r.ModelVersionId == modelVersionId && r.State == EvaluationState.Succeeded).ToListAsync(ct);
+        var latest = runs.OrderByDescending(r => r.Split == DatasetSplit.Test).ThenByDescending(r => r.CreatedAt).FirstOrDefault();
+        if (latest is null) return new EvaluationSummaryDto(null, null);
+
+        var names = await DatasetNamesAsync([latest], ct);
+        return new EvaluationSummaryDto(
+            ToDto(latest, version.Number, names.GetValueOrDefault(latest.DatasetVersionId, "(지워진 버전)"), version.Model.TaskType),
+            await CompareAsync(latest.Id, ct));
+    }
+
     public async Task DeleteAsync(Guid runId, CurrentUser user, CancellationToken ct)
     {
         var run = await db.EvaluationRuns.FirstOrDefaultAsync(r => r.Id == runId, ct) ?? throw ApiException.NotFound("평가");
