@@ -208,13 +208,18 @@ public sealed record ActiveLearningScanRequest(
     int Take = 60);
 
 /// <param name="MaxScore">가장 높은 후보 점수. 후보가 없으면 null — 모델이 그 사진에서 아무것도 못 본 것이다.</param>
-public sealed record ActiveLearningItemDto(ImageDto Image, double? MaxScore, IReadOnlyList<TryDetectionDto> Detections, string? Error = null);
+/// <param name="Uncertainty">얼마나 애매한가 (0~1, 클수록 애매) — 이 순서로 늘어놓는다. 검출 · 분할은 최고 점수에서 나온다</param>
+/// <param name="Verdict">검출이 아닌 유형에서 모델의 답을 한 줄로 (분류: 1위 · 2위 클래스, 이상탐지: 점수와 판정). 검출 · 분할은 null — 화면이 상자로 말한다</param>
+public sealed record ActiveLearningItemDto(
+    ImageDto Image, double? MaxScore, IReadOnlyList<TryDetectionDto> Detections, string? Error = null,
+    double Uncertainty = 1, string? Verdict = null);
 
 /// <param name="Items">모델이 자신 없어 한 순서 — 후보 없음, 그다음 최고 점수가 낮은 순. 이번 묶음 안에서의 순서다.</param>
 /// <param name="NextSkip">다음 묶음을 훑을 때 넣을 Skip. PoolTotal 이상이면 더 없다.</param>
 public sealed record ActiveLearningScanResultDto(
     Guid ModelVersionId, string[] ModelClasses, double ScoreFloor,
-    int Scanned, int PoolTotal, int NextSkip, IReadOnlyList<ActiveLearningItemDto> Items, long ElapsedMs);
+    int Scanned, int PoolTotal, int NextSkip, IReadOnlyList<ActiveLearningItemDto> Items, long ElapsedMs,
+    TaskType TaskType = TaskType.Detection);
 
 public sealed record PrelabelResultDto(
     /// <summary>대상으로 고른 미라벨 이미지 수</summary>

@@ -93,6 +93,12 @@ public static class ModelTrySupport
     /// </summary>
     public static bool SupportsPrelabel(TaskType task, ModelFormat format) => Supports(task, format);
 
+    /// <summary>
+    /// 새 사진 훑기를 지원하는 모델. OCR 은 뺀다 — 인식 모델은 글자 줄 하나를 읽는데 수집 사진에는 읽을 자리가 정해져 있지 않다.
+    /// 사진을 통째로 읽은 신뢰도로 "모델이 헷갈린 사진" 을 고르면, 글자가 화면 한구석에 있는 멀쩡한 사진이 전부 위로 올라온다.
+    /// </summary>
+    public static bool SupportsScan(TaskType task, ModelFormat format) => task != TaskType.Ocr && Supports(task, format);
+
     public static bool Supports(TaskType task, ModelFormat format) => task switch
     {
         TaskType.Detection => format is ModelFormat.Yolo or ModelFormat.DFine,
