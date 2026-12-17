@@ -17,6 +17,10 @@ public static class MonitoringEndpoints
         g.MapGet("/models", async (ModelMonitorService monitor, CancellationToken ct) =>
             Results.Ok(await monitor.GetReportAsync(ct))).RequireAuthorization(Policies.Viewer);
 
+        // 라인 판정(사진의 verdict 태그)과 사람의 라벨을 견준 과검 · 미검. 우리 DB 만 보므로 운영 웹에 닿지 못해도 나온다.
+        g.MapGet("/line-agreement", async (LineAgreementService agreement, CancellationToken ct) =>
+            Results.Ok(await agreement.GetReportAsync(ct))).RequireAuthorization(Policies.Viewer);
+
         return g;
     }
 }

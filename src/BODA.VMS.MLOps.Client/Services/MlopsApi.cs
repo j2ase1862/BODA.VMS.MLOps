@@ -304,6 +304,9 @@ public sealed class MlopsApi(HttpClient http)
     /// 라인에 나간 모델의 상태. 못 볼 상황이면 available=false 와 이유가 온다 —
     /// 조용히 빈 목록을 주면 사람이 "다 괜찮구나" 로 읽는다.
     /// </summary>
+    /// <summary>라인 판정과 사람 판정을 견준 과검 · 미검 — 운영 웹과 무관하게 나온다</summary>
+    public Task<LineAgreementReportDto> LineAgreementAsync() => GetAsync<LineAgreementReportDto>("/api/monitoring/line-agreement");
+
     public async Task<ModelMonitorReportDto> MonitorModelsAsync()
     {
         try { return await GetAsync<ModelMonitorReportDto>("/api/monitoring/models"); }
