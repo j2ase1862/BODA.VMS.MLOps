@@ -1,4 +1,5 @@
 using BODA.VMS.MLOps.Contracts;
+using BODA.VMS.MLOps.Contracts.Models;
 using BODA.VMS.MLOps.Core.Domain;
 using BODA.VMS.MLOps.Core.Inference;
 using BODA.VMS.MLOps.Core.Labeling;
@@ -29,15 +30,18 @@ public sealed record PrelabelResult(
 /// 실제로 채우는 일은 <see cref="LabelingService.PrefillAsync"/> 가 하고,
 /// 거기서 이미 라벨·검토가 끝난 이미지를 걸러 낸다. 여기서는 대상 고르기와 추론만 한다.
 /// </para>
-/// <para><b>검출만 지원한다.</b>
-/// 분류·이상탐지·OCR 은 후처리 규약이 저마다 달라, 지금 넣으면 확인하지 못한 코드가 늘 뿐이다.
-/// 그 유형은 이유를 말하며 거절한다.
+/// <para><b>유형마다 초안의 뜻이 다르다.</b>
+/// 검출은 상자, 인스턴스 분할은 마스크의 윤곽, 분류는 1위 클래스, 이상탐지는 "정상" (불량은 종류를 모르므로 비워 둔다),
+/// OCR 은 사진 전체를 한 줄로 읽은 글자다. 추론은 돌려 보기 · 평가와 같은 길이고(<see cref="TaskInference"/>),
+/// 모델의 답을 초안으로 바꾸는 규칙은 <see cref="PrelabelRules"/> 한 곳이다 — 자신 없으면 비워 두고 애매함만 남긴다.
+/// YOLO 분할은 결과 처리를 확인할 실제 모델이 없어 거절한다.
 /// </para>
 /// </summary>
 public sealed class PrelabelService(
     MlopsDbContext db,
     LabelingService labeling,
     DetectionInference inference,
+    TaskInference tasks,
     ILogger<PrelabelService> logger,
     TimeProvider clock)
 {
@@ -55,32 +59,34 @@ public sealed class PrelabelService(
                           .FirstOrDefaultAsync(v => v.Id == modelVersionId, ct)
                       ?? throw ApiException.NotFound("모델 버전");
 
-        // 데이터셋 유형을 먼저 본다. 분류 데이터셋이면 어떤 모델을 골랐든 이유가 같아서,
-        // "모델이 안 맞는다" 보다 "아직 지원하지 않는다" 가 사람에게 쓸모 있는 말이다.
-        if (dataset.TaskType != TaskType.Detection)
-            throw ApiException.BadRequest(ErrorCodes.Validation,
-                "사전 라벨링은 지금 검출 데이터셋만 지원합니다. 분류·이상탐지·OCR 은 아직 없습니다.");
         if (version.Model.TaskType != dataset.TaskType)
             throw ApiException.BadRequest(ErrorCodes.TaskTypeMismatch,
                 $"데이터셋은 {dataset.TaskType} 인데 모델은 {version.Model.TaskType} 입니다.");
-        if (!DetectionInference.Supports(version.Format))
+        if (!ModelTrySupport.SupportsPrelabel(dataset.TaskType, version.Format))
             throw ApiException.BadRequest(ErrorCodes.Validation,
-                $"이 규약({version.Format})은 사전 라벨링을 아직 지원하지 않습니다. YOLO 또는 D-FINE 이어야 합니다.");
+                $"이 규약({version.Format})은 사전 라벨링을 아직 지원하지 않습니다. " +
+                "검출(YOLO · D-FINE) · 인스턴스 분할(RF-DETR) · 분류 · 이상탐지 · OCR(PP-OCR 인식) 모델이어야 합니다.");
 
         // 모델의 클래스 이름을 데이터셋 클래스에 맞춘다. 없는 이름은 버린다 —
         // 이름이 다른 모델을 잘못 골랐을 때 조용히 엉뚱한 라벨이 붙는 것을 막는다.
         var modelClasses = Mapping.Json(version.ClassesJson, Array.Empty<string>());
         var datasetClasses = DatasetService.ClassesOf(dataset);
         var shared = modelClasses.Where(c => datasetClasses.Contains(c, StringComparer.Ordinal)).ToArray();
-        if (shared.Length == 0)
+        // OCR 은 클래스가 뜻이 없다(글자 상자의 이름일 뿐) — 읽은 글자가 곧 라벨이다
+        if (shared.Length == 0 && dataset.TaskType != TaskType.Ocr)
             throw ApiException.BadRequest(ErrorCodes.ClassMismatch,
                 $"모델 클래스({string.Join(", ", modelClasses)})가 데이터셋 클래스({string.Join(", ", datasetClasses)})와 하나도 겹치지 않습니다.");
+        // 이상탐지의 초안은 "정상" 이다 — 정상 클래스가 없는 데이터셋에는 붙일 것이 없다
+        if (dataset.TaskType == TaskType.Anomaly && !datasetClasses.Any(Core.Export.DatasetExportWriter.IsNormalClass))
+            throw ApiException.BadRequest(ErrorCodes.ClassMismatch,
+                $"데이터셋에 정상 클래스(good · normal · ok · 정상)가 없습니다 — 이상탐지 사전 라벨은 정상 사진에 그 클래스를 붙입니다. 지금 클래스: {string.Join(", ", datasetClasses)}");
+        if (datasetClasses.Length == 0)
+            throw ApiException.BadRequest(ErrorCodes.ClassMismatch, "데이터셋에 클래스가 없습니다.");
 
         var targets = await UnlabeledImagesAsync(datasetId, Math.Clamp(maxImages, 1, MaxImagesPerCall), onlyImages, ct);
         if (targets.Count == 0)
             return new PrelabelResult(0, 0, 0, 0, 0, "채울 미라벨 이미지가 없습니다.");
 
-        int inputSize = DetectionInference.InputSizeOf(version);
         var started = clock.GetTimestamp();
 
         var predictions = new Dictionary<Guid, IReadOnlyList<LabelAnnotation>>();
@@ -89,27 +95,16 @@ public sealed class PrelabelService(
 
         using (var session = inference.Open(version))
         {
+            var draft = DraftFor(dataset.TaskType, version, session, modelClasses, datasetClasses, confidence);
             foreach (var image in targets)
             {
                 ct.ThrowIfCancellationRequested();
                 try
                 {
-                    var found = await inference.InferAsync(session, version.Format, image, inputSize, confidence, DetectionPostProcess.DefaultIouThreshold, ct);
-                    var labels = found
-                        .Where(d => d.ClassIndex >= 0 && d.ClassIndex < modelClasses.Length)
-                        .Select(d => new { Detection = d, Name = modelClasses[d.ClassIndex] })
-                        .Where(x => datasetClasses.Contains(x.Name, StringComparer.Ordinal))
-                        .Select(x => new LabelAnnotation
-                        {
-                            Shape = AnnotationShape.Box,
-                            ClassName = x.Name,
-                            Box = x.Detection.Box.Clamped(),
-                        })
-                        .Where(a => a.IsValid(out _))
-                        .ToList();
-
+                    var made = await draft(image, ct);
+                    var labels = made.Labels.Where(a => a.IsValid(out _)).ToList();
                     predictions[image.Id] = labels;
-                    uncertainty[image.Id] = UncertaintyScore.ForDetections(found);
+                    uncertainty[image.Id] = made.Uncertainty;
                     annotations += labels.Count;
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
@@ -127,10 +122,79 @@ public sealed class PrelabelService(
         logger.LogInformation("사전 라벨링 {Dataset} · 모델 v{Number} · {Inferred}장 {Elapsed:0.0}초 · 채움 {Filled}",
             datasetId, version.Number, predictions.Count, elapsed.TotalSeconds, filled);
 
-        var message = shared.Length < modelClasses.Length
+        var message = dataset.TaskType != TaskType.Ocr && shared.Length < modelClasses.Length
             ? $"모델 클래스 {modelClasses.Length}개 중 {shared.Length}개만 데이터셋에 있어 나머지 예측은 버렸습니다."
             : null;
         return new PrelabelResult(targets.Count, predictions.Count, filled, skipped, annotations, message);
+    }
+
+    /// <summary>
+    /// 유형마다 사진 한 장을 초안으로 바꾸는 길. 추론은 돌려 보기 · 평가와 같은 코드이고, 초안 규칙은 <see cref="PrelabelRules"/> 다.
+    /// 모델에 달린 값(입력 크기 · 문자 사전 · 이상 문턱)은 여기서 한 번만 읽는다.
+    /// </summary>
+    private Func<Image, CancellationToken, Task<PrelabelDraft>> DraftFor(
+        TaskType task, ModelVersion version, InferenceSession session,
+        string[] modelClasses, IReadOnlyList<string> datasetClasses, double confidence)
+    {
+        switch (task)
+        {
+            case TaskType.Detection:
+            {
+                int inputSize = DetectionInference.InputSizeOf(version);
+                return async (image, ct) =>
+                {
+                    var found = await inference.InferAsync(session, version.Format, image, inputSize, confidence, DetectionPostProcess.DefaultIouThreshold, ct);
+                    var labels = found
+                        .Where(d => d.ClassIndex >= 0 && d.ClassIndex < modelClasses.Length)
+                        .Select(d => new { Detection = d, Name = modelClasses[d.ClassIndex] })
+                        .Where(x => datasetClasses.Contains(x.Name, StringComparer.Ordinal))
+                        .Select(x => new LabelAnnotation { Shape = AnnotationShape.Box, ClassName = x.Name, Box = x.Detection.Box.Clamped() })
+                        .ToList();
+                    return new PrelabelDraft(labels, UncertaintyScore.ForDetections(found));
+                };
+            }
+            case TaskType.Classification:
+            {
+                var size = TaskInference.InputSizeOf(session, version);
+                return async (image, ct) =>
+                {
+                    using var bitmap = await tasks.DecodeAsync(image, ct);
+                    return PrelabelRules.Classification(await Task.Run(() => tasks.Classify(session, bitmap, size), ct), modelClasses, datasetClasses, confidence);
+                };
+            }
+            case TaskType.Anomaly:
+            {
+                var size = TaskInference.InputSizeOf(session, version);
+                // 신뢰도 문턱은 쓰지 않는다 — 정상인지는 모델에 새긴 이상 문턱이 가른다 (라인 도구와 같은 값)
+                double threshold = ModelTryService.AnomalyThresholdOf(session) ?? EvaluationService.DefaultAnomalyThreshold;
+                return async (image, ct) =>
+                {
+                    using var bitmap = await tasks.DecodeAsync(image, ct);
+                    return PrelabelRules.Anomaly((await Task.Run(() => tasks.Anomaly(session, bitmap, size), ct)).Score, threshold, datasetClasses);
+                };
+            }
+            case TaskType.Ocr:
+            {
+                var characters = TaskInference.OcrCharactersOf(session);
+                string className = datasetClasses[0];
+                return async (image, ct) =>
+                {
+                    using var bitmap = await tasks.DecodeAsync(image, ct);
+                    return PrelabelRules.Ocr(await Task.Run(() => tasks.RecognizeLine(session, bitmap, null, characters), ct), className, confidence);
+                };
+            }
+            case TaskType.Segmentation:
+            {
+                var size = TaskInference.InputSizeOf(session, version);
+                return async (image, ct) =>
+                {
+                    using var bitmap = await tasks.DecodeAsync(image, ct);
+                    return PrelabelRules.Segmentation(await Task.Run(() => tasks.RfdetrSeg(session, bitmap, size, confidence), ct), modelClasses, datasetClasses);
+                };
+            }
+            default:
+                throw ApiException.BadRequest(ErrorCodes.Validation, $"{task} 데이터셋은 사전 라벨링을 지원하지 않습니다.");
+        }
     }
 
     /// <summary>

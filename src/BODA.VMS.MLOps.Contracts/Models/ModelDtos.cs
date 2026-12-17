@@ -87,6 +87,12 @@ public sealed record TryModelResultDto(
 /// </summary>
 public static class ModelTrySupport
 {
+    /// <summary>
+    /// 사전 라벨링(모델로 미리 채우기)을 지원하는 모델 — 서버의 거절과 화면의 버튼 · 모델 목록이 같은 규칙을 쓴다.
+    /// 추론은 돌려 보기와 같은 길이라 지원 범위도 같다 (YOLO 분할은 결과 처리를 확인할 실제 모델이 없어 빠져 있다).
+    /// </summary>
+    public static bool SupportsPrelabel(TaskType task, ModelFormat format) => Supports(task, format);
+
     public static bool Supports(TaskType task, ModelFormat format) => task switch
     {
         TaskType.Detection => format is ModelFormat.Yolo or ModelFormat.DFine,

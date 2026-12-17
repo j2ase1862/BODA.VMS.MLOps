@@ -63,18 +63,17 @@ public class PrelabelGuardTests : IClassFixture<MlopsApiFactory>
     }
 
     [Fact]
-    public async Task 검출이_아닌_데이터셋은_아직_지원하지_않는다고_말한다()
+    public async Task 유형이_다른_모델로는_채우지_않고_왜_안_되는지_말한다()
     {
-        // 조용히 아무것도 안 하는 것보다 왜 안 되는지 말하는 편이 낫다.
-        // (모델 유형이 데이터셋과 다른 경우도 막지만, 분류 모델 아티팩트가 있어야 만들 수 있어
-        //  여기서는 재현하지 않는다 — 레지스트리가 업로드 단계에서 이미 규약·유형을 검사한다.)
+        // 분류 데이터셋에 검출 모델 — 조용히 아무것도 안 하는 것보다 왜 안 되는지 말하는 편이 낫다.
+        // (유형별로 무엇을 채우는지는 PrelabelByTaskTypeTests 가 본다.)
         var (eng, dataset, version) = await ArrangeAsync(datasetTask: TaskType.Classification);
 
         var res = await eng.PostAsJsonAsync($"/api/datasets/{dataset.Id}/prelabel",
             new PrelabelRequest(version.Id), Json);
 
         res.StatusCode.Should().Be(HttpStatusCode.BadRequest);
-        (await ErrorAsync(res))!.Message.Should().Contain("검출");
+        (await ErrorAsync(res))!.Message.Should().Contain("Classification").And.Contain("Detection");
     }
 
     [Fact]
