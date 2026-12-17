@@ -28,7 +28,6 @@ const CLS_DATASET = process.env.MLOPS_DOC_CLS_DATASET || "피팅 외관 분류";
 const OCR_LABEL_DATASET = process.env.MLOPS_DOC_OCR_DATASET || "각인 OCR";
 const OCR_LABEL_TEXT = process.env.MLOPS_DOC_OCR_TEXT || "REV C 2026/10/13";
 const TRY_MODEL = process.env.MLOPS_DOC_TRY_MODEL || "GS-A 검출";
-const RECIPE_PICK = process.env.MLOPS_DOC_RECIPE || "A동 1호 조립검사 표준";
 const ONLY = process.argv.slice(2);
 const want = (f) => ONLY.length === 0 || ONLY.some((o) => f.startsWith(o));
 
@@ -132,14 +131,10 @@ const SCENES = {
     await go("/models", "새 모델");
     await full("08_models");
   },
-  async "09_bindings"() {
-    // 운영 웹 레시피 목록에서 골라 바로 조회한다 — 레시피 ID 를 손으로 넣지 않는다
-    await go("/bindings", "운영 웹 레시피에서 고르기");
-    await field(page, "운영 웹 레시피에서 고르기").click(); await wait(500);
-    await popItem(RECIPE_PICK).click();
-    await page.getByText(/활성 바인딩/).first().waitFor({ timeout: 30000 }); await wait(1200);
-    await mark([field(page, "운영 웹 레시피에서 고르기")]);
-    await full("09_bindings");
+  async "09_deployments"() {
+    // 배포 현황 — 라인이 모델을 받아 간 기록이 있어야 표가 나온다 (없으면 "받아 간 라인이 없습니다" 가 찍힌다)
+    await go("/deployments", "배포 현황"); await wait(1500);
+    await full("09_deployments");
   },
   async "10_line_clients"() {
     await go("/line-clients", "라인 PC 등록");

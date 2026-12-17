@@ -17,7 +17,7 @@ namespace BODA.VMS.MLOps.Tests.Server;
 
 /// <summary>
 /// 워커 서비스 계정의 범위 (Phase 3 §8): 워커 API·데이터셋 export·사전학습 미러·아티팩트 업로드만.
-/// 레시피와 생산 이력은 볼 수 없어야 한다 — GPU PC 토큰 하나가 새도 배포 지형 전체가 드러나지 않게.
+/// 모델과 배포 현황은 볼 수 없어야 한다 — GPU PC 토큰 하나가 새도 배포 지형 전체가 드러나지 않게.
 /// </summary>
 public class WorkerScopeTests : IClassFixture<MlopsApiFactory>
 {
@@ -25,14 +25,13 @@ public class WorkerScopeTests : IClassFixture<MlopsApiFactory>
     public WorkerScopeTests(MlopsApiFactory f) => _f = f;
 
     [Fact]
-    public async Task Worker_token_cannot_read_recipes_models_or_other_jobs()
+    public async Task Worker_token_cannot_read_models_deployments_or_other_jobs()
     {
         var admin = await _f.AdminAsync();
         var eng = await _f.EngineerAsync();
         var model = await CreateModelAsync(eng, "scope-model");
         var version = (await (await UploadVersionAsync(eng, model.Id, OnnxStubs.Bytes(OnnxStubs.DeployWithMeta)))
             .Content.ReadFromJsonAsync<ModelVersionDto>(Json))!;
-        await eng.PutAsJsonAsync($"/api/recipes/SCOPE-1/tools/T1/model", new SetBindingRequest(BindingMode.Pinned, version.Id), Json);
 
         var created = await _f.CreateWorkerAsync(admin, "scope-worker");
         var w = _f.WorkerClient(created.Token);
@@ -44,8 +43,7 @@ public class WorkerScopeTests : IClassFixture<MlopsApiFactory>
             $"/api/models/{model.Id}/resolve?stage=production",
             $"/api/model-versions/{version.Id}",
             $"/api/model-versions/{version.Id}/artifact",
-            "/api/recipes/SCOPE-1/model-bindings",
-            "/api/recipes/SCOPE-1/model-bindings/payload",
+            "/api/deployments",
             "/api/workers",
             "/api/training-jobs",
         ];

@@ -43,7 +43,7 @@ public sealed class ModelRegistryService(
         db.Models.Add(model);
         audit.Record(AuditService.Model, "Created", user.Name, model.Id.ToString(), new { model.Name, model.TaskType, classes });
         await db.SaveChangesAsync(ct);
-        return model.ToDto(0);
+        return model.ToDto();
     }
 
     public async Task<List<ModelDto>> ListModelsAsync(TaskType? taskType, bool archived, CancellationToken ct)
@@ -51,18 +51,14 @@ public sealed class ModelRegistryService(
         var q = db.Models.Include(m => m.Versions).AsNoTracking().Where(m => m.IsArchived == archived);
         if (taskType is not null) q = q.Where(m => m.TaskType == taskType);
         var models = await q.OrderBy(m => m.Name).ToListAsync(ct);
-        var ids = models.Select(m => m.Id).ToList();
-        var bindingCounts = await db.ModelBindings.Where(b => b.IsActive && ids.Contains(b.ModelId))
-            .GroupBy(b => b.ModelId).Select(g => new { g.Key, Count = g.Count() }).ToDictionaryAsync(x => x.Key, x => x.Count, ct);
-        return models.Select(m => m.ToDto(bindingCounts.GetValueOrDefault(m.Id))).ToList();
+        return models.Select(m => m.ToDto()).ToList();
     }
 
     public async Task<ModelDto> GetModelAsync(Guid id, CancellationToken ct)
     {
         var model = await db.Models.Include(m => m.Versions).AsNoTracking().FirstOrDefaultAsync(m => m.Id == id, ct)
                     ?? throw ApiException.NotFound("모델");
-        var count = await db.ModelBindings.CountAsync(b => b.IsActive && b.ModelId == id, ct);
-        return model.ToDto(count);
+        return model.ToDto();
     }
 
     public async Task<ModelDto> UpdateModelAsync(Guid id, UpdateModelRequest req, CurrentUser user, CancellationToken ct)
@@ -74,12 +70,11 @@ public sealed class ModelRegistryService(
         if (req.IsArchived is not null) model.IsArchived = req.IsArchived.Value;
         audit.Record(AuditService.Model, "Updated", user.Name, id.ToString(), req);
         await db.SaveChangesAsync(ct);
-        var count = await db.ModelBindings.CountAsync(b => b.IsActive && b.ModelId == id, ct);
-        return model.ToDto(count);
+        return model.ToDto();
     }
 
     /// <summary>
-    /// 모델 계열을 지운다. 버전·바인딩·학습 작업이 하나라도 걸려 있으면 막는다 —
+    /// 모델 계열을 지운다. 버전·학습 작업이 하나라도 걸려 있으면 막는다 —
     /// 잘못 만든 계열을 치우는 길이지, 이력을 지우는 길이 아니다.
     /// 쓰던 계열을 목록에서 치우려는 것이라면 삭제가 아니라 보관(<c>isArchived</c>)이다.
     /// </summary>
@@ -88,8 +83,6 @@ public sealed class ModelRegistryService(
         var model = await db.Models.FirstOrDefaultAsync(m => m.Id == id, ct) ?? throw ApiException.NotFound("모델");
         if (await db.ModelVersions.AnyAsync(v => v.ModelId == id, ct))
             throw ApiException.Conflict(ErrorCodes.Validation, "버전이 있는 모델 계열은 지울 수 없습니다. 버전을 먼저 지우거나 계열을 보관하세요.");
-        if (await db.ModelBindings.AnyAsync(b => b.ModelId == id, ct))
-            throw ApiException.Conflict(ErrorCodes.Validation, "레시피 바인딩 이력이 있어 지울 수 없습니다.");
         if (await db.TrainingJobs.AnyAsync(j => j.ModelId == id, ct))
             throw ApiException.Conflict(ErrorCodes.Validation, "이 계열로 만든 학습 작업이 있어 지울 수 없습니다. 작업을 먼저 지우세요.");
 
@@ -229,9 +222,6 @@ public sealed class ModelRegistryService(
                 $"{version.Stage} 버전은 지울 수 없습니다. 스테이지를 먼저 내리세요.");
         if (version.Stage == ModelStage.Retired && !user.IsAdmin)
             throw ApiException.Forbidden("Retired 버전 삭제는 Admin 권한이 필요합니다.");
-        if (await db.ModelBindings.AnyAsync(b => b.IsActive && b.ModelVersionId == versionId, ct))
-            throw ApiException.Conflict(ErrorCodes.Validation,
-                "레시피 도구가 이 버전에 묶여 있어 지울 수 없습니다. 바인딩을 먼저 옮기세요.");
 
         // 이 버전을 낸 작업의 결과 칸을 비운다 — 없는 버전을 가리킨 채 두면 화면이 빈 곳으로 데려간다.
         foreach (var job in await db.TrainingJobs.Where(j => j.ResultModelVersionId == versionId).ToListAsync(ct))

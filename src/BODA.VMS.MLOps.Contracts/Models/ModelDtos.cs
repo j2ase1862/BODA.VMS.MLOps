@@ -11,7 +11,7 @@ public sealed record ModelVersionSummary(Guid Id, int Number, ModelStage Stage, 
 public sealed record ModelDto(
     Guid Id, string Name, TaskType TaskType, string[] Classes, string? Description,
     string CreatedBy, DateTime CreatedAt, bool IsArchived,
-    ModelVersionSummary? LatestVersion, ModelVersionSummary? ProductionVersion, int VersionCount, int ActiveBindingCount);
+    ModelVersionSummary? LatestVersion, ModelVersionSummary? ProductionVersion, int VersionCount);
 
 /// <summary>multipart 'meta' 파트 (Phase 1 §5) — ONNX 메타데이터가 부족할 때 보충</summary>
 public sealed record VersionUploadMeta(

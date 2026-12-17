@@ -86,7 +86,7 @@ BODA.VMS.Web 과 같은 키·발급자를 쓰면 기존 로그인 토큰이 그�
 |---|---|
 | 대시보드 | 모델·워커·진행 중 학습·데이터셋 요약, 진단 실패 워커 경고 |
 | 모델 · 모델 상세 | 계열 생성, ONNX 업로드, 버전 표, 스테이지 승격, 버전 상세 드로어(메타데이터·지표·이력) |
-| 레시피 바인딩 | 도구에 모델 연결, 운영 추종/버전 고정, 롤백, 이력 |
+| 배포 현황 | 라인마다 어느 모델 참조로 어느 버전을 받아 갔는지, 승격한 뒤 따라왔는지 (읽기 전용) |
 | 데이터셋 · 라벨링 | 데이터셋 생성, 이미지 업로드, 격자 조회·필터, 분할 지정, 버전 만들기 |
 | 라벨링 캔버스 | 사각형·폴리곤·분류·OCR 텍스트, 확대·이동, 단축키, 잠금, 검토 |
 | 학습 작업 · 상세 | 작업 제출(서버 화이트리스트 기반 하이퍼파라미터), 실시간 진행률·로그, 취소·재실행, 재현성 레코드 |
@@ -277,8 +277,8 @@ HttpOnly·SameSite=Strict 쿠키를 로그인 때 한 번 내려 줍니다.
 | 역할 | 할 수 있는 일 |
 |---|---|
 | Viewer | 조회 |
-| Labeler | 조회 + 라벨 (Phase 4 용, 현재 미사용) |
-| Engineer | 모델·버전 등록, Staging 승격, 바인딩, 학습 작업 생성 |
+| Labeler | 조회 + 사진 올리기 · 라벨 저장 · ROI 자르기 |
+| Engineer | 모델·버전 등록, Staging 승격, 검토 승인, 판 뜨기, 학습 작업 생성, 배포 현황 보기 |
 | Admin | Production·Retired 승격, 워커 발급·비활성, 사전학습 미러 관리 |
 | Worker | 워커 프로토콜, 데이터셋 export, 사전학습 다운로드, 아티팩트 업로드 |
 | Line | 모델 참조 해석, 아티팩트 다운로드, 동기화 페이로드 |
@@ -311,8 +311,24 @@ YOLO 파생 모델은 라이선스 필드가 없으면 등록되지 않고, Prod
 그래서 **운영 버전을 바꿀 때는 내리지 말고 새 버전을 올리세요** — 승격이 이전 운영 버전을 Staging 으로 내려 줍니다.
 
 라인의 모델을 되돌리는 길은 참조의 종류를 따릅니다. 단계 추종이면 승격을 되돌리고(이전 버전을 다시 Production 으로),
-버전 고정이면 VisionSetup 에서 레시피가 가리키는 버전을 바꿉니다. [레시피 바인딩] 화면의 연결·롤백은
-기록일 뿐 라인에 전달되지 않습니다.
+버전 고정이면 VisionSetup 에서 레시피가 가리키는 버전을 바꿉니다.
+
+**라인이 실제로 무엇을 쓰는지는 [배포 현황] 이 말합니다.** 라인이 참조를 풀고 파일을 받을 때마다 감사 로그(Delivery)에
+남는 기록을 읽어, 라인 × 모델 참조마다 "마지막으로 받아 간 버전" 과 "그 참조가 지금 가리키는 버전" 을 나란히 놓습니다.
+라인은 레시피를 열 때만 참조를 다시 풀기 때문에 승격이 곧바로 라인에 닿지 않습니다 — 그 틈이 여기서 보입니다.
+
+| 상태 | 뜻 |
+|---|---|
+| 최신 | 라인이 받아 간 버전이 그 참조가 지금 가리키는 버전 |
+| 새 버전 있음 | 승격으로 가리키는 버전이 바뀌었는데 라인은 아직 레시피를 다시 열지 않았다 |
+| 곧 못 받음 | 다음에 물으면 서버가 내주지 않는다 (그 단계에 버전이 없다 · 고정한 버전이 후보·폐기가 됐거나 지워졌다) |
+| 거절됨 | 마지막 요청을 서버가 내주지 않았다 |
+
+판단 규칙은 `Core/Domain/DeploymentState.cs` 한 곳입니다. 이 화면은 아무것도 바꾸지 않습니다.
+예전의 [레시피 바인딩] 화면은 "이 레시피 도구가 이 모델을 쓰기로 했다" 를 사람이 적는 곳이었는데, 라인이 그 표를 읽지 않아
+거기서 연결·롤백해도 라인은 그대로였습니다 — 실제와 다른 것을 말할 수 있는 화면이라 없앴습니다.
+서버의 바인딩 API(`/api/recipes/…`·`/api/model-bindings/…`)와 `ModelBindings` 표도 함께 지웠습니다 (마이그레이션 `DropModelBindings`).
+그 표에 남아 있던 기록은 사라지지만, 누가 언제 무엇을 묶었는지는 감사 로그(`Bound`·`RolledBack`)에 그대로 있습니다.
 
 ### 상위 설계 문서와 다른 점
 
@@ -451,8 +467,8 @@ dotnet user-secrets set "Jwt:Key" "<운영 웹과 같은 키>"
 | 데이터셋 | 그 데이터셋에서 뜬 버전 | Engineer |
 | 데이터셋 버전 | 그 버전으로 만든 학습 작업 | Engineer |
 | 학습 작업 | 진행 중인 상태 · 그 작업이 낸 모델 버전 | Engineer (남의 작업은 Admin) |
-| 모델 버전 | Staging·Production 스테이지 · 활성 바인딩 | Engineer, Retired 는 Admin |
-| 모델 계열 | 버전·바인딩·학습 작업이 하나라도 있으면 | Engineer |
+| 모델 버전 | Staging·Production 스테이지 | Engineer, Retired 는 Admin |
+| 모델 계열 | 버전·학습 작업이 하나라도 있으면 | Engineer |
 
 막는 이유는 하나입니다 — **학습을 돌린 그 판이 나중에도 재현되어야 하기 때문**입니다.
 스냅샷에 굳은 사진을 지우면 그 버전은 더 이상 같은 데이터가 아니고, 작업을 지우면 그 작업이 낸
@@ -482,9 +498,7 @@ dotnet user-secrets set "Jwt:Key" "<운영 웹과 같은 키>"
 | `DELETE /api/models/{id}`, `DELETE /api/model-versions/{id}` | 계열·버전 삭제 (위 "지우기" 의 제약) |
 | `GET /api/model-versions/{id}/artifact` | 아티팩트 다운로드 (ETag = sha256) |
 | `GET /api/models/{id}/resolve?stage=production` | 라인 PC 의 참조 해석 (`stage=production\|staging` 또는 `version=N` — Staging·Production 버전만) |
-| `PUT /api/recipes/{recipeId}/tools/{toolId}/model` | 바인딩 |
-| `POST /api/model-bindings/{id}/rollback` | 롤백 |
-| `GET /api/recipes/{recipeId}/model-bindings/payload` | 동기화 페이로드 (VMS 프리페치) |
+| `GET /api/deployments` | 배포 현황 — 라인이 받아 간 버전과 그 참조가 지금 가리키는 버전 (Engineer 이상) |
 | `POST /api/workers`, `POST /api/workers/register` | 워커 발급(Admin), 워커 등록 |
 | `POST /api/training-jobs` | 학습 작업 생성 |
 | `DELETE /api/training-jobs/{id}` | 끝난 작업 삭제 (로그·아티팩트 함께) |
@@ -502,7 +516,7 @@ dotnet user-secrets set "Jwt:Key" "<운영 웹과 같은 키>"
 | `POST /api/datasets/{id}/prefill` | 바깥에서 만든 예측·불확실도를 그대로 넣기 |
 | `POST /api/line-clients` | 라인 PC 서비스 계정 발급 (Admin) · 화면은 /line-clients |
 | `GET /api/monitoring/models` | 라인에 나간 모델의 상태 (Phase 5) |
-| SignalR `/hubs/models`, `/hubs/training` | 버전·바인딩 변경, 진행률·로그 중계 |
+| SignalR `/hubs/models`, `/hubs/training` | 버전 등록·승격, 진행률·로그 중계 |
 
 오류는 항상 `{"code": "...", "message": "...", "details": [...]}` 형태입니다.
 `code` 는 `ClassMismatch`, `MissingNames`, `LicenseRequired`, `InvalidStageTransition`, `DuplicateJob` 등입니다.

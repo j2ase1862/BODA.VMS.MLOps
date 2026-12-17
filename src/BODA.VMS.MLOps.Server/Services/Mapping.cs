@@ -24,14 +24,14 @@ public static class Mapping
     public static ModelVersionSummary ToSummary(this ModelVersion v) =>
         new(v.Id, v.Number, v.Stage, v.Format, v.Sha256, v.CreatedAt);
 
-    public static ModelDto ToDto(this Model m, int activeBindingCount)
+    public static ModelDto ToDto(this Model m)
     {
         var versions = m.Versions.OrderByDescending(v => v.Number).ToList();
         return new ModelDto(m.Id, m.Name, m.TaskType, Json(m.ClassesJson, Array.Empty<string>()), m.Description,
             m.CreatedBy, m.CreatedAt, m.IsArchived,
             versions.FirstOrDefault()?.ToSummary(),
             versions.FirstOrDefault(v => v.Stage == ModelStage.Production)?.ToSummary(),
-            versions.Count, activeBindingCount);
+            versions.Count);
     }
 
     public static ModelVersionDto ToDto(this ModelVersion v, bool includeHistory = false) =>

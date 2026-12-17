@@ -45,7 +45,7 @@ public sealed class MlopsApi(HttpClient http)
     public Task<ModelDto> ModelAsync(Guid id) => GetAsync<ModelDto>($"/api/models/{id}");
     public Task<ModelDto> CreateModelAsync(CreateModelRequest req) => PostAsync<CreateModelRequest, ModelDto>("/api/models", req);
     public Task<ModelDto> UpdateModelAsync(Guid id, UpdateModelRequest req) => SendJsonAsync<UpdateModelRequest, ModelDto>(HttpMethod.Patch, $"/api/models/{id}", req);
-    /// <summary>계열 삭제 — 버전·바인딩·작업이 걸려 있으면 409. 쓰던 계열을 치우는 것은 보관(UpdateModelAsync)이다.</summary>
+    /// <summary>계열 삭제 — 버전·작업이 걸려 있으면 409. 쓰던 계열을 치우는 것은 보관(UpdateModelAsync)이다.</summary>
     public Task DeleteModelAsync(Guid id) => SendAsync(new HttpRequestMessage(HttpMethod.Delete, $"/api/models/{id}"));
     public Task<List<ModelVersionDto>> VersionsAsync(Guid modelId) => GetAsync<List<ModelVersionDto>>($"/api/models/{modelId}/versions");
     public Task<ModelVersionDto> VersionAsync(Guid id) => GetAsync<ModelVersionDto>($"/api/model-versions/{id}");
@@ -75,9 +75,10 @@ public sealed class MlopsApi(HttpClient http)
         return await ReadAsync<ModelVersionDto>(res);
     }
 
-    // ───────────── 바인딩 ─────────────
+    // ───────────── 배포 현황 ─────────────
 
-    public Task<List<ModelBindingDto>> BindingsAsync(string recipeId) => GetAsync<List<ModelBindingDto>>($"/api/recipes/{Uri.EscapeDataString(recipeId)}/model-bindings");
+    /// <summary>라인마다 어느 모델 참조로 어느 버전을 받아 갔고, 그 참조가 지금 무엇을 가리키는지 (Engineer 이상).</summary>
+    public Task<DeploymentReportDto> DeploymentsAsync() => GetAsync<DeploymentReportDto>("/api/deployments");
 
     /// <summary>감사 로그 (Admin). 기간은 UTC — to 는 그 시각을 넣지 않는다.</summary>
     public Task<BODA.VMS.MLOps.Contracts.Audit.AuditLogPageDto> AuditAsync(DateTime? fromUtc, DateTime? toUtc,
@@ -92,12 +93,6 @@ public sealed class MlopsApi(HttpClient http)
         return GetAsync<BODA.VMS.MLOps.Contracts.Audit.AuditLogPageDto>(q);
     }
 
-    /// <summary>운영 웹의 레시피 목록 (읽기 전용으로 당겨 옴). 못 받으면 Available=false 와 이유.</summary>
-    public Task<WebRecipeListDto> WebRecipesAsync() => GetAsync<WebRecipeListDto>("/api/recipes");
-    public Task<ModelBindingDto> SetBindingAsync(string recipeId, string toolId, SetBindingRequest req) =>
-        SendJsonAsync<SetBindingRequest, ModelBindingDto>(HttpMethod.Put, $"/api/recipes/{Uri.EscapeDataString(recipeId)}/tools/{Uri.EscapeDataString(toolId)}/model", req);
-    public Task<ModelBindingDto> RollbackBindingAsync(Guid bindingId, RollbackRequest req) =>
-        PostAsync<RollbackRequest, ModelBindingDto>($"/api/model-bindings/{bindingId}/rollback", req);
 
     // ───────────── 워커 ─────────────
 

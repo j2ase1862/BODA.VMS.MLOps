@@ -58,6 +58,11 @@ public static class ModelEndpoints
         models.MapGet("/{id:guid}/deliveries", async (Guid id, Guid? versionId, int? take, ModelRegistryService svc, CancellationToken ct) =>
             Results.Ok(await svc.ListDeliveriesAsync(id, versionId, take ?? 100, ct))).RequireAuthorization(Policies.Engineer);
 
+        // 배포 현황 — 라인마다 어느 모델 참조로 어느 버전을 받아 갔고, 그 참조가 지금 무엇을 가리키는지 (Engineer 이상).
+        // 사람이 적는 기록이 아니라 라인이 참조를 풀 때 남는 배포 기록에서 만든다. 라인 토큰은 남의 배포 지형을 보지 못한다.
+        api.MapGet("/deployments", async (DeploymentStatusService svc, CancellationToken ct) =>
+            Results.Ok(await svc.GetReportAsync(ct))).WithTags("Models").RequireAuthorization(Policies.Engineer);
+
         var versions = api.MapGroup("/model-versions").WithTags("Models");
 
         versions.MapGet("/{id:guid}", async (Guid id, ModelRegistryService svc, CancellationToken ct) =>

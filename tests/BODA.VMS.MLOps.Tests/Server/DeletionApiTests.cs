@@ -196,30 +196,15 @@ public class DeletionApiTests : IClassFixture<MlopsApiFactory>
 
     /// <summary>
     /// 라인이 받아 갈 수 있는 버전(Staging·Production)은 지워지지 않고, 한 번 나갔던 것(Retired)은 Admin 만 지운다.
-    /// 레시피가 묶고 있어도 막는다.
     /// </summary>
     [Fact]
-    public async Task Version_delete_respects_stage_and_active_bindings()
+    public async Task Version_delete_respects_stage()
     {
         var eng = await _f.EngineerAsync();
         var admin = await _f.AdminAsync();
         var model = await CreateModelAsync(eng, "m-stage-delete");
         var version = (await (await UploadVersionAsync(eng, model.Id, OnnxStubs.Bytes(OnnxStubs.DeployWithMeta)))
             .Content.ReadFromJsonAsync<ModelVersionDto>(Json))!;
-
-        // 레시피가 묶고 있으면 Candidate 라도 막는다
-        (await eng.PutAsJsonAsync("/api/recipes/R-DEL/tools/T-1/model",
-            new SetBindingRequest(BindingMode.Pinned, version.Id), Json)).EnsureSuccessStatusCode();
-        var bound = await eng.DeleteAsync($"/api/model-versions/{version.Id}");
-        bound.StatusCode.Should().Be(HttpStatusCode.Conflict);
-        (await ErrorAsync(bound))!.Message.Should().Contain("묶여");
-
-        // 바인딩을 다른 버전으로 옮기면 풀린다
-        var other = (await (await UploadVersionAsync(eng, model.Id, OnnxStubs.Bytes(OnnxStubs.DeployNoMeta),
-            new VersionUploadMeta(Classes: ["good", "defect"], InputSize: 640)))
-            .Content.ReadFromJsonAsync<ModelVersionDto>(Json))!;
-        (await eng.PutAsJsonAsync("/api/recipes/R-DEL/tools/T-1/model",
-            new SetBindingRequest(BindingMode.Pinned, other.Id), Json)).EnsureSuccessStatusCode();
 
         // Staging·Production 은 스테이지를 내리기 전에는 못 지운다
         (await eng.PostAsJsonAsync($"/api/model-versions/{version.Id}/promote",
@@ -267,7 +252,7 @@ public class DeletionApiTests : IClassFixture<MlopsApiFactory>
         File.Exists(ModelFilePath(v2.Sha256)).Should().BeFalse();
     }
 
-    /// <summary>계열 삭제는 버전·작업·바인딩이 하나도 없을 때만. 쓰던 계열을 치우는 것은 보관이다.</summary>
+    /// <summary>계열 삭제는 버전·작업이 하나도 없을 때만. 쓰던 계열을 치우는 것은 보관이다.</summary>
     [Fact]
     public async Task Model_family_deletes_only_when_nothing_hangs_off_it()
     {

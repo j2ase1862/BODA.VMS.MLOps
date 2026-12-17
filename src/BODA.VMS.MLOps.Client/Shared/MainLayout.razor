@@ -44,9 +44,9 @@
             <MudNavLink Href="/pretrained" Icon="@Icons.Material.Filled.CloudDownload">사전학습 미러</MudNavLink>
             <div class="page-eyebrow px-4 mt-3">배포</div>
             <MudNavLink Href="/models" Icon="@Icons.Material.Filled.Inventory2">모델</MudNavLink>
-            <MudNavLink Href="/bindings" Icon="@Icons.Material.Filled.Link">레시피 바인딩</MudNavLink>
-            @* 화면(LineClients)과 그 API 는 Engineer 이상만 연다 — 눌러도 못 여는 메뉴를 보여 주지 않는다 *@
+            @* 배포 현황 · 라인 PC 화면과 그 API 는 Engineer 이상만 연다 — 눌러도 못 여는 메뉴를 보여 주지 않는다 *@
             <AuthorizeView Roles="Engineer,Admin"><Authorized>
+                <MudNavLink Href="/deployments" Icon="@Icons.Material.Filled.Link">배포 현황</MudNavLink>
                 <MudNavLink Href="/line-clients" Icon="@Icons.Material.Filled.PrecisionManufacturing">라인 PC</MudNavLink>
             </Authorized></AuthorizeView>
             <MudNavLink Href="/monitoring" Icon="@Icons.Material.Filled.MonitorHeart">라인 모니터링</MudNavLink>

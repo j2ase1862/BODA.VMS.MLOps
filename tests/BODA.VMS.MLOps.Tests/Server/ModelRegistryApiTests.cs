@@ -194,56 +194,6 @@ public class ModelRegistryApiTests : IClassFixture<MlopsApiFactory>
     }
 
     [Fact]
-    public async Task Binding_set_follow_production_rollback_and_payload()
-    {
-        var eng = await _f.EngineerAsync();
-        var admin = await _f.AdminAsync();
-        var model = await CreateModelAsync(eng, "m-binding");
-        var v1 = (await (await UploadVersionAsync(eng, model.Id, OnnxStubs.Bytes(OnnxStubs.DeployWithMeta))).Content.ReadFromJsonAsync<ModelVersionDto>(Json))!;
-        var v2 = (await (await UploadVersionAsync(eng, model.Id, OnnxStubs.Bytes(OnnxStubs.DeployNoMeta), new VersionUploadMeta(Classes: ["good", "defect"]))).Content.ReadFromJsonAsync<ModelVersionDto>(Json))!;
-        await eng.PostAsJsonAsync($"/api/model-versions/{v1.Id}/promote", new PromoteRequest(ModelStage.Staging), Json);
-        await admin.PostAsJsonAsync($"/api/model-versions/{v1.Id}/promote", new PromoteRequest(ModelStage.Production), Json);
-
-        const string recipe = "recipe-A", tool = "tool-7";
-        var b1 = (await (await eng.PutAsJsonAsync($"/api/recipes/{recipe}/tools/{tool}/model", new SetBindingRequest(BindingMode.Pinned, v1.Id), Json))
-            .Content.ReadFromJsonAsync<ModelBindingDto>(Json))!;
-        b1.Reference.Should().Be($"model://{model.Id}@1");
-        b1.ResolvedVersionId.Should().Be(v1.Id);
-        b1.PreviousBindingId.Should().BeNull();
-
-        var b2 = (await (await eng.PutAsJsonAsync($"/api/recipes/{recipe}/tools/{tool}/model", new SetBindingRequest(BindingMode.Pinned, v2.Id, Reason: "try v2"), Json))
-            .Content.ReadFromJsonAsync<ModelBindingDto>(Json))!;
-        b2.PreviousBindingId.Should().Be(b1.Id);
-
-        var list = await eng.GetFromJsonAsync<List<ModelBindingDto>>($"/api/recipes/{recipe}/model-bindings", Json);
-        list.Should().NotBeNull();
-        list!.Count(b => b.IsActive).Should().Be(1);
-        list!.First(b => b.IsActive).Id.Should().Be(b2.Id);
-
-        // 롤백 → v1 로 새 바인딩
-        var rolled = (await (await eng.PostAsJsonAsync($"/api/model-bindings/{b2.Id}/rollback", new RollbackRequest("NG rate up"), Json))
-            .Content.ReadFromJsonAsync<ModelBindingDto>(Json))!;
-        rolled.ModelVersionId.Should().Be(v1.Id);
-        rolled.PreviousBindingId.Should().Be(b2.Id);
-        rolled.IsActive.Should().BeTrue();
-
-        // FollowProduction 은 현재 Production(v1) 으로 해석되고, 참조는 @production
-        var follow = (await (await eng.PutAsJsonAsync($"/api/recipes/{recipe}/tools/tool-8/model", new SetBindingRequest(BindingMode.FollowProduction, ModelId: model.Id), Json))
-            .Content.ReadFromJsonAsync<ModelBindingDto>(Json))!;
-        follow.Reference.Should().Be($"model://{model.Id}@production");
-        follow.ResolvedVersionId.Should().Be(v1.Id);
-
-        var payload = await (await _f.LineAsync()).GetFromJsonAsync<RecipeModelBindingsPayload>($"/api/recipes/{recipe}/model-bindings/payload", Json);
-        payload!.ModelBindings.Should().HaveCount(2);
-        payload.ModelBindings.Should().OnlyContain(e => e.Sha256 == v1.Sha256);
-
-        // Retired 버전은 바인딩 불가
-        await eng.PostAsJsonAsync($"/api/model-versions/{v2.Id}/promote", new PromoteRequest(ModelStage.Staging), Json);
-        (await admin.PostAsJsonAsync($"/api/model-versions/{v2.Id}/promote", new PromoteRequest(ModelStage.Retired), Json)).StatusCode.Should().Be(HttpStatusCode.OK);
-        (await eng.PutAsJsonAsync($"/api/recipes/{recipe}/tools/{tool}/model", new SetBindingRequest(BindingMode.Pinned, v2.Id), Json)).StatusCode.Should().Be(HttpStatusCode.Conflict);
-    }
-
-    [Fact]
     public async Task Viewer_cannot_create_model()
     {
         var viewer = await _f.ViewerAsync();
