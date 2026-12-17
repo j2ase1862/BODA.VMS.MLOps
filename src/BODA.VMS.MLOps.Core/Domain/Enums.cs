@@ -26,9 +26,6 @@ public static class ModelStageExtensions
 /// <summary>ModelVersion 출처</summary>
 public enum VersionSource { Upload, TrainingJob }
 
-/// <summary>레시피 도구 바인딩 모드 — 특정 버전 고정 또는 Production 추종</summary>
-public enum BindingMode { Pinned, FollowProduction }
-
 /// <summary>학습 작업 상태 (Phase 3 §3). 서버가 소유하고 워커 보고로만 진행한다.</summary>
 public enum TrainingJobState
 {

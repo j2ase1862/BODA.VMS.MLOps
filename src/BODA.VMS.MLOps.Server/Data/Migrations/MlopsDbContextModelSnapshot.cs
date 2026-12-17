@@ -15,7 +15,7 @@ namespace BODA.VMS.MLOps.Server.Data.Migrations
         protected override void BuildModel(ModelBuilder modelBuilder)
         {
 #pragma warning disable 612, 618
-            modelBuilder.HasAnnotation("ProductVersion", "8.0.31");
+            modelBuilder.HasAnnotation("ProductVersion", "8.0.34");
 
             modelBuilder.Entity("BODA.VMS.MLOps.Server.Data.Entities.Annotation", b =>
                 {
@@ -611,57 +611,6 @@ namespace BODA.VMS.MLOps.Server.Data.Migrations
                     b.HasIndex("Name");
 
                     b.ToTable("Models");
-                });
-
-            modelBuilder.Entity("BODA.VMS.MLOps.Server.Data.Entities.ModelBinding", b =>
-                {
-                    b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("TEXT");
-
-                    b.Property<DateTime>("BoundAt")
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("BoundBy")
-                        .IsRequired()
-                        .HasColumnType("TEXT");
-
-                    b.Property<bool>("IsActive")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<string>("Mode")
-                        .IsRequired()
-                        .HasColumnType("TEXT");
-
-                    b.Property<Guid>("ModelId")
-                        .HasColumnType("TEXT");
-
-                    b.Property<Guid?>("ModelVersionId")
-                        .HasColumnType("TEXT");
-
-                    b.Property<Guid?>("PreviousBindingId")
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("Reason")
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("RecipeId")
-                        .IsRequired()
-                        .HasMaxLength(200)
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("ToolId")
-                        .IsRequired()
-                        .HasMaxLength(200)
-                        .HasColumnType("TEXT");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("ModelVersionId");
-
-                    b.HasIndex("RecipeId", "ToolId", "IsActive");
-
-                    b.ToTable("ModelBindings");
                 });
 
             modelBuilder.Entity("BODA.VMS.MLOps.Server.Data.Entities.ModelStageHistory", b =>

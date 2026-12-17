@@ -8,7 +8,6 @@ public class MlopsDbContext(DbContextOptions<MlopsDbContext> options) : DbContex
     public DbSet<Model> Models => Set<Model>();
     public DbSet<ModelVersion> ModelVersions => Set<ModelVersion>();
     public DbSet<ModelStageHistory> ModelStageHistories => Set<ModelStageHistory>();
-    public DbSet<ModelBinding> ModelBindings => Set<ModelBinding>();
     public DbSet<Worker> Workers => Set<Worker>();
     public DbSet<LineClient> LineClients => Set<LineClient>();
     public DbSet<Member> Members => Set<Member>();
@@ -69,16 +68,6 @@ public class MlopsDbContext(DbContextOptions<MlopsDbContext> options) : DbContex
             e.HasKey(x => x.Id);
             e.Property(x => x.FromStage).HasConversion<string>();
             e.Property(x => x.ToStage).HasConversion<string>();
-        });
-
-        b.Entity<ModelBinding>(e =>
-        {
-            e.HasKey(x => x.Id);
-            e.Property(x => x.RecipeId).HasMaxLength(200).IsRequired();
-            e.Property(x => x.ToolId).HasMaxLength(200).IsRequired();
-            e.Property(x => x.Mode).HasConversion<string>();
-            e.HasIndex(x => new { x.RecipeId, x.ToolId, x.IsActive });
-            e.HasIndex(x => x.ModelVersionId);
         });
 
         b.Entity<Worker>(e =>

@@ -5,7 +5,7 @@ using Microsoft.AspNetCore.SignalR;
 
 namespace BODA.VMS.MLOps.Server.Hubs;
 
-/// <summary>SignalR /hubs/models — VersionCreated · StagePromoted · BindingChanged (Phase 1 §5). 브라우저·VMS 구독.</summary>
+/// <summary>SignalR /hubs/models — VersionCreated · StagePromoted (Phase 1 §5). 브라우저·VMS 구독.</summary>
 [Authorize(Policy = Auth.Policies.Viewer)]
 public sealed class ModelsHub : Hub;
 
@@ -24,7 +24,6 @@ public interface IMlopsNotifier
 {
     Task VersionCreated(ModelVersionDto version);
     Task StagePromoted(ModelVersionDto version);
-    Task BindingChanged(string recipeId, string toolId, Guid? modelVersionId);
     Task JobProgress(TrainingJobDto job);
     Task JobLog(Guid jobId, IReadOnlyList<JobLogLineDto> lines);
     Task JobDone(TrainingJobDto job);
@@ -35,8 +34,6 @@ public sealed class SignalRNotifier(IHubContext<ModelsHub> models, IHubContext<T
 {
     public Task VersionCreated(ModelVersionDto version) => models.Clients.All.SendAsync("VersionCreated", version);
     public Task StagePromoted(ModelVersionDto version) => models.Clients.All.SendAsync("StagePromoted", version);
-    public Task BindingChanged(string recipeId, string toolId, Guid? modelVersionId) =>
-        models.Clients.All.SendAsync("BindingChanged", recipeId, toolId, modelVersionId);
 
     public Task JobProgress(TrainingJobDto job) => Task.WhenAll(
         training.Clients.Group(TrainingHub.JobGroup(job.Id)).SendAsync("Progress", job),

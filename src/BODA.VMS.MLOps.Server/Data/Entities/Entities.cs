@@ -60,22 +60,6 @@ public class ModelStageHistory
     public string? Reason { get; set; }
 }
 
-/// <summary>레시피 도구 → 모델 버전 바인딩 이력 (Phase 1 §3). RecipeId 는 BODA.VMS.Web 레시피의 외부 키(문자열).</summary>
-public class ModelBinding
-{
-    public Guid Id { get; set; }
-    public string RecipeId { get; set; } = "";
-    public string ToolId { get; set; } = "";
-    public Guid ModelId { get; set; }
-    public Guid? ModelVersionId { get; set; }
-    public BindingMode Mode { get; set; }
-    public string BoundBy { get; set; } = "";
-    public DateTime BoundAt { get; set; }
-    public Guid? PreviousBindingId { get; set; }
-    public bool IsActive { get; set; }
-    public string? Reason { get; set; }
-}
-
 /// <summary>낙관적 동시성 토큰을 갖는 엔티티. SaveChanges 때 <see cref="MlopsDbContext"/> 가 새 값을 넣는다.</summary>
 public interface IConcurrencyStamped
 {

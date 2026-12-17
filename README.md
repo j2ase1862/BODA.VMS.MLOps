@@ -277,8 +277,8 @@ HttpOnly·SameSite=Strict 쿠키를 로그인 때 한 번 내려 줍니다.
 | 역할 | 할 수 있는 일 |
 |---|---|
 | Viewer | 조회 |
-| Labeler | 조회 + 라벨 (Phase 4 용, 현재 미사용) |
-| Engineer | 모델·버전 등록, Staging 승격, 바인딩, 학습 작업 생성 |
+| Labeler | 조회 + 사진 올리기 · 라벨 저장 · ROI 자르기 |
+| Engineer | 모델·버전 등록, Staging 승격, 검토 승인, 판 뜨기, 학습 작업 생성, 배포 현황 보기 |
 | Admin | Production·Retired 승격, 워커 발급·비활성, 사전학습 미러 관리 |
 | Worker | 워커 프로토콜, 데이터셋 export, 사전학습 다운로드, 아티팩트 업로드 |
 | Line | 모델 참조 해석, 아티팩트 다운로드, 동기화 페이로드 |
@@ -327,7 +327,8 @@ YOLO 파생 모델은 라이선스 필드가 없으면 등록되지 않고, Prod
 판단 규칙은 `Core/Domain/DeploymentState.cs` 한 곳입니다. 이 화면은 아무것도 바꾸지 않습니다.
 예전의 [레시피 바인딩] 화면은 "이 레시피 도구가 이 모델을 쓰기로 했다" 를 사람이 적는 곳이었는데, 라인이 그 표를 읽지 않아
 거기서 연결·롤백해도 라인은 그대로였습니다 — 실제와 다른 것을 말할 수 있는 화면이라 없앴습니다.
-(서버의 바인딩 API 와 표는 남아 있습니다. 지우는 것은 DB 마이그레이션과 삭제 규약을 건드리는 일이라 따로 정합니다.)
+서버의 바인딩 API(`/api/recipes/…`·`/api/model-bindings/…`)와 `ModelBindings` 표도 함께 지웠습니다 (마이그레이션 `DropModelBindings`).
+그 표에 남아 있던 기록은 사라지지만, 누가 언제 무엇을 묶었는지는 감사 로그(`Bound`·`RolledBack`)에 그대로 있습니다.
 
 ### 상위 설계 문서와 다른 점
 
@@ -453,8 +454,8 @@ dotnet user-secrets set "Jwt:Key" "<운영 웹과 같은 키>"
 | 데이터셋 | 그 데이터셋에서 뜬 버전 | Engineer |
 | 데이터셋 버전 | 그 버전으로 만든 학습 작업 | Engineer |
 | 학습 작업 | 진행 중인 상태 · 그 작업이 낸 모델 버전 | Engineer (남의 작업은 Admin) |
-| 모델 버전 | Staging·Production 스테이지 · 활성 바인딩 | Engineer, Retired 는 Admin |
-| 모델 계열 | 버전·바인딩·학습 작업이 하나라도 있으면 | Engineer |
+| 모델 버전 | Staging·Production 스테이지 | Engineer, Retired 는 Admin |
+| 모델 계열 | 버전·학습 작업이 하나라도 있으면 | Engineer |
 
 막는 이유는 하나입니다 — **학습을 돌린 그 판이 나중에도 재현되어야 하기 때문**입니다.
 스냅샷에 굳은 사진을 지우면 그 버전은 더 이상 같은 데이터가 아니고, 작업을 지우면 그 작업이 낸
@@ -485,7 +486,6 @@ dotnet user-secrets set "Jwt:Key" "<운영 웹과 같은 키>"
 | `GET /api/model-versions/{id}/artifact` | 아티팩트 다운로드 (ETag = sha256) |
 | `GET /api/models/{id}/resolve?stage=production` | 라인 PC 의 참조 해석 (`stage=production\|staging` 또는 `version=N` — Staging·Production 버전만) |
 | `GET /api/deployments` | 배포 현황 — 라인이 받아 간 버전과 그 참조가 지금 가리키는 버전 (Engineer 이상) |
-| `PUT /api/recipes/{recipeId}/tools/{toolId}/model` 외 | 예전 바인딩 기록 API (화면 없음 · 라인은 읽지 않음) |
 | `POST /api/workers`, `POST /api/workers/register` | 워커 발급(Admin), 워커 등록 |
 | `POST /api/training-jobs` | 학습 작업 생성 |
 | `DELETE /api/training-jobs/{id}` | 끝난 작업 삭제 (로그·아티팩트 함께) |
@@ -503,7 +503,7 @@ dotnet user-secrets set "Jwt:Key" "<운영 웹과 같은 키>"
 | `POST /api/datasets/{id}/prefill` | 바깥에서 만든 예측·불확실도를 그대로 넣기 |
 | `POST /api/line-clients` | 라인 PC 서비스 계정 발급 (Admin) · 화면은 /line-clients |
 | `GET /api/monitoring/models` | 라인에 나간 모델의 상태 (Phase 5) |
-| SignalR `/hubs/models`, `/hubs/training` | 버전·바인딩 변경, 진행률·로그 중계 |
+| SignalR `/hubs/models`, `/hubs/training` | 버전 등록·승격, 진행률·로그 중계 |
 
 오류는 항상 `{"code": "...", "message": "...", "details": [...]}` 형태입니다.
 `code` 는 `ClassMismatch`, `MissingNames`, `LicenseRequired`, `InvalidStageTransition`, `DuplicateJob` 등입니다.

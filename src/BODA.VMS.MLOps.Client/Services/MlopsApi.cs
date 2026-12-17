@@ -45,7 +45,7 @@ public sealed class MlopsApi(HttpClient http)
     public Task<ModelDto> ModelAsync(Guid id) => GetAsync<ModelDto>($"/api/models/{id}");
     public Task<ModelDto> CreateModelAsync(CreateModelRequest req) => PostAsync<CreateModelRequest, ModelDto>("/api/models", req);
     public Task<ModelDto> UpdateModelAsync(Guid id, UpdateModelRequest req) => SendJsonAsync<UpdateModelRequest, ModelDto>(HttpMethod.Patch, $"/api/models/{id}", req);
-    /// <summary>계열 삭제 — 버전·바인딩·작업이 걸려 있으면 409. 쓰던 계열을 치우는 것은 보관(UpdateModelAsync)이다.</summary>
+    /// <summary>계열 삭제 — 버전·작업이 걸려 있으면 409. 쓰던 계열을 치우는 것은 보관(UpdateModelAsync)이다.</summary>
     public Task DeleteModelAsync(Guid id) => SendAsync(new HttpRequestMessage(HttpMethod.Delete, $"/api/models/{id}"));
     public Task<List<ModelVersionDto>> VersionsAsync(Guid modelId) => GetAsync<List<ModelVersionDto>>($"/api/models/{modelId}/versions");
     public Task<ModelVersionDto> VersionAsync(Guid id) => GetAsync<ModelVersionDto>($"/api/model-versions/{id}");
