@@ -4,7 +4,8 @@
 
 @* 모델 돌려 보기 (개발 문서 §5.5 3번) — 승격하는 사람이 지표 숫자만 보고 누르지 않게, 사진 위에 결과를 겹쳐 본다.
    WPF 도구의 추론 미리보기를 옮긴 것. 서버는 결과를 바닥값까지 담아 보내고, 문턱 · 판정은 여기서 바로 건다.
-   작업마다 보이는 것: 검출 = 상자, 인스턴스 분할 = 상자 + 마스크, 분류 = 1위 클래스 · 합격 여부, 이상탐지 = 점수 · 히트맵 · 정상 여부.
+   작업마다 보이는 것: 검출 = 상자, 인스턴스 분할 = 상자 + 마스크, 분류 = 1위 클래스 · 합격 여부, 이상탐지 = 점수 · 히트맵 · 정상 여부,
+   OCR = 라벨 상자마다 읽은 글자 · 라벨과 같은지.
    판정 규칙은 라인 검사 도구(VMS)와 같다 — DetectionOverlay · TryOverlay. *@
 
 <PageTitle>돌려 보기 · MLOps</PageTitle>
@@ -65,6 +66,12 @@ else
                     {
                         <span>라인 검사 도구에 ROI 를 걸었다면 그 영역만 잘라 둔 사진으로 보세요 — 도구는 ROI 안만 모델에 넣습니다.</span>
                     }
+                    @if (_model.TaskType == TaskType.Ocr)
+                    {
+                        @* 인식 모델은 글자 줄 하나를 받는다. 읽을 자리는 라벨 상자가 정한다 — 라인에서 ROI 가 하는 일이다. *@
+                        <span>라벨링한 글자 상자마다 잘라 읽고 라벨의 글자와 견줍니다. 상자가 없는 사진은 사진 전체를 한 줄로 읽습니다 —
+                            라인 OCR 도구의 [Read ROI as One Line] 과 같은 길입니다.</span>
+                    }
                 </MudText>
             </MudPaper>
         </MudItem>
@@ -97,6 +104,15 @@ else
                         <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mt-1">
                             라인 검사 도구(Anomaly)의 Anomaly Threshold 와 같습니다. 학습한 모델은 문턱이 0.5 가 되도록 점수를 맞춰 내보냅니다 —
                             정상 사진으로 [Calibrate] 한 값이 있다면 그 값으로 보세요.
+                        </MudText>
+                        break;
+                    case TaskType.Ocr:
+                        <MudSlider T="double" @bind-Value="_confidence" Min="0.05" Max="0.99" Step="0.01" Color="Color.Info">
+                            평균 신뢰도 @((_confidence * 100).ToString("0"))% 이상이어야 합격
+                        </MudSlider>
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mt-1">
+                            라인 검사 도구(OCR)의 Confidence Threshold 와 같습니다 (도구는 0~100 으로 적습니다).
+                            라벨이 있는 줄은 글자가 그대로 같아야 합격으로 봅니다 — 한 글자 차이도 다른 것입니다.
                         </MudText>
                         break;
                     case TaskType.Segmentation:
@@ -142,7 +158,8 @@ else
                             @Overlay(shot.Result, pass, tags: false)
                         </div>
                         <MudText Typo="Typo.caption" Class="d-block mt-1" Style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap">@shot.Image.FileName</MudText>
-                        <MudText Typo="Typo.caption" Class="@(pass is not null || Boxes(shot.Result).Count > 0 ? "" : "mud-text-secondary")">@text</MudText>
+                        <MudText Typo="Typo.caption" Class="@(pass is not null || Boxes(shot.Result).Count > 0 ? "" : "mud-text-secondary")"
+                                 Style="@(_model.TaskType == TaskType.Ocr ? "display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap" : "")">@text</MudText>
                     </MudPaper>
                 </MudItem>
             }
@@ -170,6 +187,30 @@ else
                         @foreach (var c in top)
                         {
                             <tr><td>@c.ClassName</td><td>@c.Score.ToString("0.0000")</td></tr>
+                        }
+                    </tbody>
+                </MudSimpleTable>
+            }
+            else if (o.Result.Texts is { Count: > 0 } lines)
+            {
+                <MudSimpleTable Dense="true" Class="mt-2" Style="max-width:560px">
+                    <thead><tr><th>읽은 글자</th><th>라벨</th><th>신뢰도</th><th></th></tr></thead>
+                    <tbody>
+                        @foreach (var line in lines)
+                        {
+                            <tr>
+                                <td class="mono">@(line.Text.Length == 0 ? "(못 읽음)" : line.Text)</td>
+                                <td class="mono">@(line.Expected ?? "—")</td>
+                                <td>@((line.Confidence * 100).ToString("0.0"))%</td>
+                                <td>
+                                    @if (line.Expected is not null)
+                                    {
+                                        <MudChip T="string" Size="Size.Small" Color="@(TryOverlay.OcrMatches(line) ? Color.Success : Color.Error)">
+                                            @(TryOverlay.OcrMatches(line) ? "일치" : "다름")
+                                        </MudChip>
+                                    }
+                                </td>
+                            </tr>
                         }
                     </tbody>
                 </MudSimpleTable>
@@ -221,7 +262,13 @@ else
             _model = await Api.ModelAsync(ModelId);
             _version = await Api.VersionAsync(VersionId);
             // 라인 검사 도구의 기본값으로 시작한다 (검출 0.25 · 분류 · 분할 0.5)
-            _confidence = _model.TaskType is TaskType.Classification or TaskType.Segmentation ? 0.5 : 0.25;
+            // OCR 도구의 Confidence Threshold 기본값은 40 (0~100) 이다
+            _confidence = _model.TaskType switch
+            {
+                TaskType.Classification or TaskType.Segmentation => 0.5,
+                TaskType.Ocr => 0.4,
+                _ => 0.25,
+            };
             _okClasses = TryOverlay.DefaultOkClasses(_version.Classes);
             // 같은 작업의 데이터셋만, 클래스가 겹치는 것을 앞에 둔다 — 그 모델이 보던 사진일 가능성이 높다
             var all = await Api.DatasetListAsync(_model.TaskType);
@@ -250,7 +297,8 @@ else
             }
 
             bool first = _result is null;
-            _result = await Api.TryModelAsync(VersionId, picked.Select(i => i.Id).ToArray());
+            // 데이터셋을 함께 보낸다 — OCR 은 그 데이터셋의 글자 상자에서 읽을 자리와 정답을 얻는다
+            _result = await Api.TryModelAsync(VersionId, picked.Select(i => i.Id).ToArray(), datasetId);
             var byId = _result.Images.ToDictionary(r => r.ImageId);
             _shots = picked.Where(i => byId.ContainsKey(i.Id)).Select(i => new Shot(i, byId[i.Id])).ToList();
             if (_iou > IouMax) _iou = IouMax;
@@ -284,6 +332,11 @@ else
                 var v = TryOverlay.Anomaly(r, _threshold);
                 return (v.Pass, v.Text);
             }
+            case TaskType.Ocr:
+            {
+                var v = TryOverlay.Ocr(r, _confidence);
+                return (v.Pass, v.Text);
+            }
             case TaskType.Segmentation:
                 return (null, TryOverlay.InstancesText(r, Boxes(r), _result?.ScoreFloor ?? 0.05));
             default:
@@ -300,13 +353,34 @@ else
         {
             TaskType.Classification => $"합격 {judged.Count(j => j.Pass == true)} · 불합격 {judged.Count(j => j.Pass == false)} / {judged.Count}장{tail}",
             TaskType.Anomaly => $"정상 {judged.Count(j => j.Pass == true)} · 이상 {judged.Count(j => j.Pass == false)} / {judged.Count}장 (문턱 {_threshold:0.00}){tail}",
+            TaskType.Ocr => OcrSummary(judged.Count(j => j.Pass == true), judged.Count) + tail,
             TaskType.Segmentation => $"인스턴스가 있는 사진 {judged.Count(j => j.Count > 0)} / {judged.Count}장 · 인스턴스 {judged.Sum(j => j.Count)}개{tail}",
             _ => $"후보가 있는 사진 {judged.Count(j => j.Count > 0)} / {judged.Count}장 · 후보 {judged.Sum(j => j.Count)}개{tail}",
         };
     }
 
+    /// <summary>OCR 한 줄 요약 — 사진 판정과 함께, 라벨이 있는 줄 가운데 글자가 그대로 같은 줄의 비율(줄 정확도)을 낸다</summary>
+    private string OcrSummary(int passed, int total)
+    {
+        var lines = _shots.SelectMany(s => s.Result.Texts ?? []).ToList();
+        var labeled = lines.Where(l => l.Expected is not null).ToList();
+        string head = $"합격 {passed} · 불합격 {total - passed} / {total}장";
+        if (labeled.Count == 0) return head + $" · 읽은 줄 {lines.Count(l => l.Text.Length > 0)}/{lines.Count} (라벨 없음 — 정답과 견주지 못함)";
+        int matched = labeled.Count(TryOverlay.OcrMatches);
+        return head + $" · 라벨과 일치 {matched}/{labeled.Count}줄 ({(double)matched / labeled.Count:P1})";
+    }
+
     private RenderFragment Overlay(TryImageResultDto r, bool? pass, bool tags) => __builder =>
     {
+        foreach (var t in r.Texts ?? [])
+        {
+            <div style="@TryOverlay.TextBoxStyle(t)">
+                @if (tags)
+                {
+                    <span style="@TryOverlay.TextTagStyle(t)">@(t.Text.Length == 0 ? "(못 읽음)" : t.Text) @((t.Confidence * 100).ToString("0"))%</span>
+                }
+            </div>
+        }
         if (_model?.TaskType == TaskType.Anomaly && _heatmap && r.Heatmap is { } heat)
         {
             <img src="@heat" alt="" style="@TryOverlay.HeatmapStyle(0.4)" />
@@ -324,7 +398,7 @@ else
                 }
             </div>
         }
-        if (_model?.TaskType is TaskType.Classification or TaskType.Anomaly && r.Error is null)
+        if (_model?.TaskType is TaskType.Classification or TaskType.Anomaly or TaskType.Ocr && r.Error is null)
         {
             <div style="@TryOverlay.FrameStyle(pass)"></div>
         }

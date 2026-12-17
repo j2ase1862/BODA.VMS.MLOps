@@ -88,6 +88,44 @@ public class TryOverlayTests
         ModelTrySupport.Supports(TaskType.Anomaly, ModelFormat.Anomaly).Should().BeTrue();
         ModelTrySupport.Supports(TaskType.Segmentation, ModelFormat.RfdetrSeg).Should().BeTrue();
         ModelTrySupport.Supports(TaskType.Segmentation, ModelFormat.YoloSeg).Should().BeFalse();
-        ModelTrySupport.Supports(TaskType.Ocr, ModelFormat.PpOcr).Should().BeFalse();
+        ModelTrySupport.Supports(TaskType.Ocr, ModelFormat.PpOcr).Should().BeTrue();
+    }
+
+    private static TryImageResultDto OcrResult(params TryTextDto[] lines) =>
+        new(Guid.NewGuid(), [], lines.Where(l => l.Text.Length > 0).Select(l => (double?)l.Confidence).Min(), Texts: lines);
+
+    [Fact]
+    public void OCR_은_평균_신뢰도와_라벨_일치를_함께_본다()
+    {
+        // VMS OCRTool: 읽은 줄들의 평균 신뢰도 ≥ Confidence Threshold. 라벨이 있으면 글자가 그대로 같아야 한다.
+        var right = OcrResult(new TryTextDto(0, 0, 1, 0.2, "SN12345", 0.98, "SN12345"), new TryTextDto(0, 0.5, 1, 0.2, "LOT-7", 0.90, " LOT-7 "));
+        var pass = TryOverlay.Ocr(right, 0.4);
+        pass.Pass.Should().BeTrue();
+        pass.Text.Should().Contain("라벨과 일치 2/2");
+
+        // 한 글자 다르면 신뢰도가 높아도 불합격 — 0 과 O 는 다른 글자다
+        var wrong = TryOverlay.Ocr(OcrResult(new TryTextDto(0, 0, 1, 0.2, "TO0N-1", 0.99, "TOON-1")), 0.4);
+        wrong.Pass.Should().BeFalse();
+        wrong.Text.Should().Contain("라벨과 일치 0/1").And.Contain("글자가 다름");
+
+        // 글자는 맞아도 확신이 모자라면 불합격 (도구가 그렇게 판정한다)
+        var unsure = TryOverlay.Ocr(OcrResult(new TryTextDto(0, 0, 1, 0.2, "SN1", 0.30, "SN1")), 0.4);
+        unsure.Pass.Should().BeFalse();
+        unsure.Text.Should().Contain("확신 부족");
+    }
+
+    [Fact]
+    public void OCR_라벨이_없으면_신뢰도만_보고_못_읽은_것은_불합격이다()
+    {
+        var read = TryOverlay.Ocr(OcrResult(new TryTextDto(0, 0, 1, 1, "AB 1", 0.8)), 0.4);
+        read.Pass.Should().BeTrue();
+        read.Text.Should().NotContain("라벨과 일치");
+
+        TryOverlay.Ocr(OcrResult(new TryTextDto(0, 0, 1, 1, "", 0)), 0.4).Should().Be(new TryOverlay.Verdict(false, "불합격 · 한 글자도 읽지 못함"));
+
+        // 라벨은 있는데 못 읽은 줄은 "다름" 으로 센다
+        var missed = TryOverlay.Ocr(OcrResult(new TryTextDto(0, 0, 1, 0.2, "SN1", 0.9, "SN1"), new TryTextDto(0, 0.5, 1, 0.2, "", 0, "LOT2")), 0.4);
+        missed.Pass.Should().BeFalse();
+        missed.Text.Should().Contain("(못 읽음)").And.Contain("라벨과 일치 1/2");
     }
 }

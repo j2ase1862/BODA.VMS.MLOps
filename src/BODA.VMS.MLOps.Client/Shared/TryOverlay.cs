@@ -75,6 +75,47 @@ public static class TryOverlay
         string.Create(CultureInfo.InvariantCulture,
             $"position:absolute; left:0; top:0; width:100%; height:100%; opacity:{opacity:0.##}; pointer-events:none");
 
+    /// <summary>
+    /// OCR — VMS OCRTool: 합격 = 읽은 줄들의 평균 신뢰도 ≥ 문턱 (도구의 Confidence Threshold/100).
+    /// 라벨이 있는 줄은 글자가 <b>그대로</b> 같아야 한다(한 글자 차이가 곧 불량이라 너그럽게 맞추지 않는다) —
+    /// 라인에서는 사람이 정답을 주지 않지만, 여기서는 모델이 맞게 읽는지를 보려는 것이라 정답과 다르면 불합격으로 보여 준다.
+    /// </summary>
+    public static Verdict Ocr(TryImageResultDto r, double confidence)
+    {
+        if (r.Error is not null) return new(null, $"돌리지 못함 — {r.Error}");
+        if (r.Texts is not { Count: > 0 } lines) return new(null, "결과 없음");
+
+        var read = lines.Where(l => l.Text.Length > 0).ToList();
+        if (read.Count == 0) return new(false, "불합격 · 한 글자도 읽지 못함");
+
+        double mean = read.Average(l => l.Confidence);
+        bool confident = mean >= confidence;
+        var labeled = lines.Where(l => l.Expected is not null).ToList();
+        int wrong = labeled.Count(l => !OcrMatches(l));
+        bool pass = confident && wrong == 0;
+
+        string texts = string.Join(" / ", lines.Select(l => l.Text.Length == 0 ? "(못 읽음)" : l.Text));
+        string match = labeled.Count == 0 ? "" : $" · 라벨과 일치 {labeled.Count - wrong}/{labeled.Count}";
+        string why = wrong > 0 ? " — 글자가 다름" : !confident ? " — 확신 부족" : "";
+        return new(pass, $"{(pass ? "합격" : "불합격")} · {texts} · 신뢰도 {mean:0.000}{match}{why}");
+    }
+
+    /// <summary>읽은 글자가 라벨과 같은가 — 앞뒤 공백만 떼고 글자 그대로 견준다 (서버의 <c>OcrRecognition.Matches</c> 와 같은 규칙)</summary>
+    public static bool OcrMatches(TryTextDto line) =>
+        line.Expected is not null && string.Equals(line.Text.Trim(), line.Expected.Trim(), StringComparison.Ordinal);
+
+    /// <summary>글자 상자 — 라벨과 같으면 초록, 다르면 빨강, 라벨이 없으면 파랑</summary>
+    public static string TextBoxStyle(TryTextDto t) =>
+        FormattableString.Invariant(
+            $"position:absolute; left:{t.X * 100:0.###}%; top:{t.Y * 100:0.###}%; width:{t.W * 100:0.###}%; height:{t.H * 100:0.###}%; ") +
+        $"border:2px solid {TextColor(t)}; box-sizing:border-box; pointer-events:none";
+
+    public static string TextTagStyle(TryTextDto t) =>
+        $"position:absolute; left:-2px; top:-20px; line-height:18px; padding:0 4px; font-size:12px; white-space:nowrap; color:#fff; background:{TextColor(t)}";
+
+    private static string TextColor(TryTextDto t) =>
+        t.Expected is null ? "#1e88e5" : OcrMatches(t) ? "#43a047" : "#e53935";
+
     /// <summary>판정 테두리 — 합격 · 정상 초록, 불합격 · 이상 빨강, 못 돌림 회색</summary>
     public static string FrameStyle(bool? pass) =>
         $"position:absolute; inset:0; border:3px solid {(pass is null ? "#9e9e9e" : pass.Value ? "#43a047" : "#e53935")}; pointer-events:none";

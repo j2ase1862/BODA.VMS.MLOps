@@ -1,5 +1,7 @@
+using BODA.VMS.MLOps.Contracts;
 using BODA.VMS.MLOps.Core.Domain;
 using BODA.VMS.MLOps.Core.Inference;
+using BODA.VMS.MLOps.Core.Labeling;
 using BODA.VMS.MLOps.Server.Data.Entities;
 using BODA.VMS.MLOps.Server.Storage;
 using Microsoft.ML.OnnxRuntime;
@@ -20,9 +22,59 @@ namespace BODA.VMS.MLOps.Server.Services;
 /// </summary>
 public sealed class TaskInference(IArtifactStorage storage)
 {
-    /// <summary>try 가 지원하는 형식. YOLO-seg 와 PP-OCR 은 확인할 실제 모델이 없어 아직 거절한다.</summary>
+    /// <summary>try 가 지원하는 형식. YOLO-seg 는 확인할 실제 모델이 없어 아직 거절한다.</summary>
     public static bool Supports(ModelFormat format) =>
-        format is ModelFormat.Classifier or ModelFormat.Anomaly or ModelFormat.RfdetrSeg;
+        format is ModelFormat.Classifier or ModelFormat.Anomaly or ModelFormat.RfdetrSeg or ModelFormat.PpOcr;
+
+    /// <summary>
+    /// PP-OCR 인식 모델이 읽을 문자 사전 — 모델 metadata <c>character</c>. 사전이 없거나 인식 모델이 아니면 이유를 말하며 거절한다:
+    /// 다른 사전으로 읽으면 글자가 통째로 어긋난 결과가 "그럴듯하게" 나온다.
+    /// </summary>
+    public static string[] OcrCharactersOf(InferenceSession session)
+    {
+        var meta = session.ModelMetadata.CustomMetadataMap;
+        if (meta.TryGetValue("ppocr_task", out var task) && !string.Equals(task?.Trim(), "rec", StringComparison.OrdinalIgnoreCase))
+            throw ApiException.BadRequest(ErrorCodes.Validation,
+                $"PP-OCR 인식(rec) 모델만 돌려 볼 수 있습니다 — 이 모델은 ppocr_task={task} 입니다.");
+        meta.TryGetValue("character", out var raw);
+        return OcrRecognition.ParseCharacters(raw)
+               ?? throw ApiException.BadRequest(ErrorCodes.Validation,
+                   "이 모델에는 문자 사전(metadata 'character')이 없어 돌려 볼 수 없습니다. 이 플랫폼에서 학습한 PP-OCR 인식 모델은 사전을 모델 안에 새깁니다.");
+    }
+
+    /// <summary>
+    /// 글자 줄 하나를 읽는다 — 라인 런타임(VMS <c>PaddleOcrOnnxEngine.RecognizeText</c>)과 같은 순서:
+    /// 상자를 자르고(없으면 사진 전체), 세로로 길면 반시계 90°, 높이 48 로 OpenCV INTER_LINEAR 리사이즈,
+    /// RGB <c>(x/255 − 0.5)/0.5</c>, 출력 <c>[1,T,C]</c> 를 CTC 로 읽는다. 자를 것이 남지 않으면 null.
+    /// </summary>
+    public OcrLine? RecognizeLine(InferenceSession session, SKBitmap rgba, NormBox? box, IReadOnlyList<string> characters)
+    {
+        var whole = (X: 0, Y: 0, Width: rgba.Width, Height: rgba.Height);
+        var rect = box is { } b ? OcrRecognition.PixelRect(b, rgba.Width, rgba.Height) : whole;
+        if (rect is not { } r || r.Width < 2 || r.Height < 2) return null;
+
+        var crop = OcrRecognition.CropRgba(rgba.GetPixelSpan(), rgba.RowBytes, r);
+        int width = r.Width, height = r.Height;
+        if (OcrRecognition.ShouldRotate(width, height))
+        {
+            crop = OcrRecognition.Rotate90CounterClockwise(crop, width, height);
+            (width, height) = (height, width);
+        }
+
+        int targetWidth = OcrRecognition.TargetWidth(width, height);
+        var rgb = ResizeLinear(crop, width * 4, width, height, targetWidth, OcrRecognition.Height);
+        var input = session.InputMetadata.Keys.First();
+        using var outputs = session.Run([NamedOnnxValue.CreateFromTensor(input,
+            Tensor(rgb, targetWidth, OcrRecognition.Height, OcrMean, OcrStd))]);
+        var output = outputs.First().AsTensor<float>();
+        var dims = output.Dimensions;
+        if (dims.Length != 3)
+            throw new NotSupportedException($"PP-OCR 인식 출력 모양이 규약과 다릅니다 — [1,T,C] 여야 하는데 [{string.Join("x", dims.ToArray())}] 입니다.");
+        return OcrRecognition.Decode(output.ToArray(), dims[1], dims[2], characters);
+    }
+
+    private static readonly float[] OcrMean = [0.5f, 0.5f, 0.5f];
+    private static readonly float[] OcrStd = [0.5f, 0.5f, 0.5f];
 
     /// <summary>
     /// 모델이 받는 변의 길이. 그래프 입력이 고정 크기면 그 값(RF-DETR 은 모델마다 배수가 달라 그래프가 정답이다 —
