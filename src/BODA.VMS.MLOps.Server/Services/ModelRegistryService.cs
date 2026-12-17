@@ -330,7 +330,7 @@ public sealed class ModelRegistryService(
             var target = ParseStage(stage ?? ModelReference.ProductionTag);
             if (!target.IsDeployable())
             {
-                await RecordRefusalAsync(caller, modelId.ToString(), new { modelId, asked = stage, reason = "stage" }, ct);
+                await RecordRefusalAsync(caller, modelId.ToString(), new { lineId = caller?.LineId, modelId, asked = stage, reason = "stage" }, ct);
                 throw ApiException.Conflict(ErrorCodes.NotDeployable,
                     $"{StageName(target)} 단계는 라인이 따라갈 수 없습니다. 라인은 스테이징(Staging) · 운영(Production) 버전만 받습니다 — " +
                     "레시피의 참조를 @staging 또는 @production 으로 바꾸세요.");
