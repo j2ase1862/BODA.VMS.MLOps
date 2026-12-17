@@ -372,7 +372,7 @@ else
     <TitleContent><MudText Typo="Typo.h6">이름 변경</MudText></TitleContent>
     <DialogContent>
         <MudText Typo="Typo.body2" Class="mud-text-secondary mb-3">
-            이름만 바뀝니다. 버전·학습 작업·레시피 바인딩은 계열 ID 로 이어져 있어 그대로입니다.
+            이름만 바뀝니다. 버전·학습 작업·레시피의 모델 참조는 계열 ID 로 이어져 있어 그대로입니다.
         </MudText>
         <MudTextField @bind-Value="_newName" Label="이름" Immediate="true" AutoFocus="true" />
         @if (_renameError is not null)
@@ -595,7 +595,7 @@ else
     {
         if (_model is null) return;
         var ok = await Dialogs.ShowMessageBox("모델 계열 삭제",
-            $"'{_model.Name}' 계열을 지웁니다. 버전이 없는 계열만 지워지고, 학습 작업이나 레시피 바인딩이 걸려 있으면 막힙니다.",
+            $"'{_model.Name}' 계열을 지웁니다. 버전이 없는 계열만 지워지고, 학습 작업이나 예전 바인딩 기록이 걸려 있으면 막힙니다.",
             yesText: "삭제", cancelText: "취소");
         if (ok != true) return;
 

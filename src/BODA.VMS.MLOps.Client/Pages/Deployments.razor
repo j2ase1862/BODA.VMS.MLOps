@@ -1,0 +1,194 @@
+@* 배포 현황 — 라인이 실제로 어느 모델 버전을 받아 갔는가.
+   예전의 [레시피 바인딩] 화면은 사람이 "이 도구가 이 모델을 쓰기로 했다" 를 적는 곳이었는데, 라인은 그 표를 읽지 않아
+   화면이 실제와 다른 것을 말할 수 있었다. 여기는 라인이 참조를 풀 때 남는 배포 기록에서 만들고, 아무것도 바꾸지 않는다.
+   판단 규칙은 Core 의 DeploymentStatus 한 곳에 있고 이 화면은 그 결과를 읽어 주기만 한다. *@
+@page "/deployments"
+@page "/bindings"
+@attribute [Authorize(Roles = "Engineer,Admin")]
+@inject MlopsApi Api
+
+<PageTitle>배포 현황 · MLOps</PageTitle>
+
+<PageHeader Eyebrow="DEPLOYMENT" Title="배포 현황">
+    <Lead>라인이 실제로 어느 모델 버전을 받아 갔는지 봅니다. 라인이 모델을 받아 갈 때 남는 기록에서 만든 것이고, 여기서 바꾸는 것은 없습니다.</Lead>
+    <Actions>
+        <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Refresh"
+                   Disabled="@_loading" OnClick="LoadAsync">다시 보기</MudButton>
+    </Actions>
+</PageHeader>
+
+@* 라인의 모델을 바꾸는 길은 둘뿐이다 — 사람이 여기서 무언가를 눌러 바꿀 수 있다고 읽지 않게 먼저 말한다. *@
+<MudAlert Severity="Severity.Info" Class="mb-4" Dense="true">
+    라인의 모델은 레시피에 저장된 <span class="mono">model://</span> 참조가 정합니다.
+    <strong>운영 · 스테이징 추종</strong> 참조는 모델 상세에서 승격하면 따라가고, <strong>버전 고정</strong> 참조는 VisionSetup 에서 레시피를 고쳐야 바뀝니다.
+    어느 쪽이든 라인은 <strong>레시피를 다시 열 때</strong> 새 모델을 받습니다 — 승격한 뒤 "새 버전 있음" 으로 남아 있는 줄이 그 라인입니다.
+</MudAlert>
+
+@if (_loading)
+{
+    <MudProgressLinear Indeterminate="true" />
+}
+else if (_error is not null)
+{
+    <MudAlert Severity="Severity.Error" Class="mb-4">@_error</MudAlert>
+}
+else if (_report is null || _report.Rows.Count == 0)
+{
+    @* 왜 비었는지 말해 준다. 빈 표는 "문제없다" 로 읽힌다. *@
+    <MudPaper Class="pa-8 d-flex flex-column align-center" Outlined="true">
+        <MudIcon Icon="@Icons.Material.Filled.PrecisionManufacturing" Size="Size.Large" Class="mud-text-secondary" />
+        <MudText Typo="Typo.body1" Class="mt-2">최근 @(DeploymentWindowDays)일 동안 모델을 받아 간 라인이 없습니다.</MudText>
+        <MudText Typo="Typo.body2" Class="mud-text-secondary mt-1" Style="max-width:640px; text-align:center">
+            라인 PC 의 VMS 가 <span class="mono">model://</span> 참조가 든 레시피를 열면 여기에 나타납니다.
+            라인 PC 에 서버 주소와 라인 토큰이 들어가 있는지는 [라인 PC] 화면의 마지막 접속으로 확인하세요.
+        </MudText>
+    </MudPaper>
+}
+else
+{
+    <div class="d-flex flex-wrap align-center gap-3 mb-3">
+        <MudText Typo="Typo.body2" Class="mud-text-secondary">
+            @Summary() · @Display.When(_report.GeneratedAt) 기준 · 최근 @(DeploymentWindowDays)일의 기록
+        </MudText>
+        <MudSpacer />
+        <MudSwitch T="bool" @bind-Value="_attentionOnly" Color="Color.Primary" Label="손볼 것만" />
+    </div>
+
+    <MudSimpleTable Dense="true" Hover="true" Style="overflow-x:auto">
+        <thead>
+            <tr>
+                <th>라인</th><th>모델</th><th>레시피의 참조</th>
+                <th style="white-space:nowrap">라인이 받아 간 것</th>
+                <th style="white-space:nowrap">지금 가리키는 것</th>
+                <th>상태</th><th>무엇을 하면 되나</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var r in Visible())
+            {
+                <tr>
+                    <td style="white-space:nowrap"><strong>@r.LineId</strong></td>
+                    <td>
+                        <MudLink Href="@($"/models/{r.ModelId}")">@r.ModelName</MudLink>
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary" Style="white-space:nowrap">@Display.TaskTypeText(r.TaskType)</MudText>
+                    </td>
+                    <td style="white-space:nowrap">
+                        @AskedText(r.Asked)
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary mono">@("@" + AskedTail(r.Asked))</MudText>
+                    </td>
+                    <td style="white-space:nowrap">
+                        @if (r.DeliveredNumber is { } delivered)
+                        {
+                            <span>v@(delivered)</span>
+                            @if (r.DeliveredStage is { } ds)
+                            {
+                                <MudChip T="string" Size="Size.Small" Color="@Display.StageColor(ds)">@Display.StageText(ds)</MudChip>
+                            }
+                            <MudText Typo="Typo.caption" Class="mud-text-secondary">
+                                @(r.ResolvedAt is { } at ? Display.When(at) + " 확인" : "")@(r.DownloadedAt is { } dl ? " · " + Display.When(dl) + " 받음" : "")
+                            </MudText>
+                        }
+                        else
+                        {
+                            <span class="mud-text-secondary">받아 간 적 없음</span>
+                        }
+                    </td>
+                    <td style="white-space:nowrap">
+                        @if (r.TargetNumber is { } target)
+                        {
+                            <span>v@(target)</span>
+                            @if (r.TargetStage is { } ts)
+                            {
+                                <MudChip T="string" Size="Size.Small" Color="@Display.StageColor(ts)">@Display.StageText(ts)</MudChip>
+                            }
+                        }
+                        else
+                        {
+                            <span class="mud-text-secondary">없음</span>
+                        }
+                    </td>
+                    <td style="white-space:nowrap">
+                        <MudChip T="string" Size="Size.Small" Color="@StateColor(r.State)">@StateText(r.State)</MudChip>
+                        @if (r.RefusedAt is { } refused)
+                        {
+                            <MudText Typo="Typo.caption" Class="mud-text-secondary">@Display.When(refused)</MudText>
+                        }
+                    </td>
+                    <td style="max-width:420px"><MudText Typo="Typo.body2">@r.Detail</MudText></td>
+                </tr>
+            }
+        </tbody>
+    </MudSimpleTable>
+
+    @if (_attentionOnly && Visible().Count == 0)
+    {
+        <MudText Typo="Typo.body2" Class="mud-text-secondary mt-3">손볼 것이 없습니다 — 모든 라인이 그 참조가 가리키는 버전을 쓰고 있습니다.</MudText>
+    }
+
+    <MudText Typo="Typo.caption" Class="mud-text-secondary mt-4 d-block">
+        한 줄은 "라인 하나가 모델 참조 하나로" 받아 간 것입니다. 레시피 · 도구 단위로는 알 수 없습니다 — 라인이 서버에 묻는 것은 어느 모델의 어느 참조인지까지입니다.
+        서버에 닿지 못해 캐시로 검사를 잇는 동안은 기록이 남지 않으므로, 확인한 때가 오래된 줄은 "그 뒤로 묻지 않았다" 는 뜻입니다.
+        버전마다 누가 언제 받아 갔는지는 모델 상세 → 버전 [상세] 의 [라인 배포 이력] 에 있습니다.
+    </MudText>
+}
+
+@code {
+    // 서버가 보는 기간과 같다 (DeploymentStatusService.WindowDays). 화면 문구에만 쓴다.
+    private const int DeploymentWindowDays = 90;
+
+    private DeploymentReportDto? _report;
+    private bool _loading = true;
+    private bool _attentionOnly;
+    private string? _error;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _error = null;
+        try { _report = await Api.DeploymentsAsync(); }
+        catch (MlopsApiException ex) { _error = ex.Describe(); }
+        finally { _loading = false; }
+    }
+
+    private List<DeploymentRowDto> Visible() =>
+        (_report?.Rows ?? []).Where(r => !_attentionOnly || r.State != DeploymentState.UpToDate).ToList();
+
+    private string Summary()
+    {
+        var rows = _report?.Rows ?? [];
+        int lines = rows.Select(r => r.LineId).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+        int attention = rows.Count(r => r.State != DeploymentState.UpToDate);
+        return $"라인 {lines}곳 · 참조 {rows.Count}개" + (attention > 0 ? $" · 손볼 것 {attention}개" : " · 모두 최신");
+    }
+
+    private static string AskedTail(string asked) => asked.StartsWith('v') ? asked[1..] : asked;
+
+    private static string AskedText(string asked) => asked switch
+    {
+        "production" => "운영 추종",
+        "staging" => "스테이징 추종",
+        // 라인이 따라갈 수 없는 단계를 물은 기록 — 서버가 거절한 것이다
+        "candidate" => "후보 추종",
+        "retired" => "폐기 추종",
+        _ when asked.StartsWith('v') => $"버전 고정 (v{asked[1..]})",
+        _ => asked,
+    };
+
+    private static string StateText(DeploymentState state) => state switch
+    {
+        DeploymentState.UpToDate => "최신",
+        DeploymentState.Behind => "새 버전 있음",
+        DeploymentState.WillBeRefused => "곧 못 받음",
+        _ => "거절됨",
+    };
+
+    private static Color StateColor(DeploymentState state) => state switch
+    {
+        DeploymentState.UpToDate => Color.Success,
+        DeploymentState.Behind => Color.Info,
+        DeploymentState.WillBeRefused => Color.Warning,
+        _ => Color.Error,
+    };
+}

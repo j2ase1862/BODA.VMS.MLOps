@@ -74,9 +74,10 @@ public sealed class MlopsApi(HttpClient http)
         return await ReadAsync<ModelVersionDto>(res);
     }
 
-    // ───────────── 바인딩 ─────────────
+    // ───────────── 배포 현황 ─────────────
 
-    public Task<List<ModelBindingDto>> BindingsAsync(string recipeId) => GetAsync<List<ModelBindingDto>>($"/api/recipes/{Uri.EscapeDataString(recipeId)}/model-bindings");
+    /// <summary>라인마다 어느 모델 참조로 어느 버전을 받아 갔고, 그 참조가 지금 무엇을 가리키는지 (Engineer 이상).</summary>
+    public Task<DeploymentReportDto> DeploymentsAsync() => GetAsync<DeploymentReportDto>("/api/deployments");
 
     /// <summary>감사 로그 (Admin). 기간은 UTC — to 는 그 시각을 넣지 않는다.</summary>
     public Task<BODA.VMS.MLOps.Contracts.Audit.AuditLogPageDto> AuditAsync(DateTime? fromUtc, DateTime? toUtc,
@@ -91,12 +92,6 @@ public sealed class MlopsApi(HttpClient http)
         return GetAsync<BODA.VMS.MLOps.Contracts.Audit.AuditLogPageDto>(q);
     }
 
-    /// <summary>운영 웹의 레시피 목록 (읽기 전용으로 당겨 옴). 못 받으면 Available=false 와 이유.</summary>
-    public Task<WebRecipeListDto> WebRecipesAsync() => GetAsync<WebRecipeListDto>("/api/recipes");
-    public Task<ModelBindingDto> SetBindingAsync(string recipeId, string toolId, SetBindingRequest req) =>
-        SendJsonAsync<SetBindingRequest, ModelBindingDto>(HttpMethod.Put, $"/api/recipes/{Uri.EscapeDataString(recipeId)}/tools/{Uri.EscapeDataString(toolId)}/model", req);
-    public Task<ModelBindingDto> RollbackBindingAsync(Guid bindingId, RollbackRequest req) =>
-        PostAsync<RollbackRequest, ModelBindingDto>($"/api/model-bindings/{bindingId}/rollback", req);
 
     // ───────────── 워커 ─────────────
 

@@ -71,7 +71,7 @@ else
                         <MudText Typo="Typo.body2" Class="mt-2">@m.Description</MudText>
                     }
                     <MudText Typo="Typo.caption" Class="mud-text-secondary mt-2 d-block">
-                        레시피 바인딩 @(m.ActiveBindingCount)건 · 최근 업로드 @Display.Ago(m.LatestVersion?.CreatedAt)
+                        최근 업로드 @Display.Ago(m.LatestVersion?.CreatedAt)
                     </MudText>
                     <MudButton Class="mt-3" Size="Size.Small" Variant="Variant.Outlined"
                                Href="@($"/models/{m.Id}")" EndIcon="@Icons.Material.Filled.ChevronRight">열기</MudButton>

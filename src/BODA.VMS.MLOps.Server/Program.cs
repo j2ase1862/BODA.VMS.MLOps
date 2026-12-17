@@ -75,6 +75,7 @@ builder.Services.AddScoped<AuditService>();
 builder.Services.AddScoped<AuditQueryService>();
 builder.Services.AddScoped<ModelRegistryService>();
 builder.Services.AddScoped<BindingService>();
+builder.Services.AddScoped<DeploymentStatusService>();
 builder.Services.AddScoped<WorkerRegistryService>();
 builder.Services.AddScoped<LineClientService>();
 builder.Services.AddScoped<MemberService>();
