@@ -49,7 +49,7 @@ public interface IExportSink
 /// <item>yolo        — data.yaml + images/{train,val}/ + labels/{train,val}/*.txt (정규화 cx cy w h)</item>
 /// <item>imagefolder — {train,val}/{class}/*</item>
 /// <item>mvtec       — train/good/ + test/good/ + test/{class}/</item>
-/// <item>ppocr       — {train,val}_crops/ (글자 영역마다 한 장) + {train,val}_rec.txt (경로 TAB 라벨) + dict.txt</item>
+/// <item>ppocr       — {train,val[,test]}_crops/ (글자 영역마다 한 장) + {train,val[,test]}_rec.txt (경로 TAB 라벨) + dict.txt</item>
 /// <item>coco        — images/{split}/ + annotations/instances_{split}.json</item>
 /// </list>
 /// </summary>
@@ -160,12 +160,14 @@ public static class DatasetExportWriter
         // 인식 학습은 글자 영역 하나가 샘플 하나다. 사진 한 장에 영역이 여럿이면 크롭도 여럿 낸다 —
         // 첫 영역만 내던 동안은 나머지가 아무 오류 없이 학습에서 빠졌다.
         // 검출(det) 라벨은 내지 않는다. train_ppocr.py 의 detection 대상이 아직 rec 라벨 파일을 읽기 때문이다.
+        // 시험 분할은 따로 낸다(test_crops · test_rec.txt). 학습 스크립트는 train · val 만 읽으므로 시험은 모델이 보지 않는다 —
+        // 검증에 합쳐 내던 동안은 OCR 에 채점용으로 떼어 둔 사진이 없었다.
         var lines = new Dictionary<DatasetSplit, StringBuilder>();
         var chars = new SortedSet<char>();
 
         foreach (var img in m.Images)
         {
-            var split = img.Split == DatasetSplit.Train ? DatasetSplit.Train : DatasetSplit.Val;
+            var split = img.Split;
             var dir = $"{SplitDir(split)}_crops";
             var stem = Path.GetFileNameWithoutExtension(img.FileName);
             var n = 0;
@@ -185,6 +187,9 @@ public static class DatasetExportWriter
 
         foreach (var split in new[] { DatasetSplit.Train, DatasetSplit.Val })
             sink.WriteText($"{SplitDir(split)}_rec.txt", lines.TryGetValue(split, out var sb) ? sb.ToString() : "");
+        // 시험 줄이 있을 때만 낸다 — 시험을 두지 않은 판의 zip 은 예전과 같다
+        if (lines.TryGetValue(DatasetSplit.Test, out var testLines))
+            sink.WriteText($"{SplitDir(DatasetSplit.Test)}_rec.txt", testLines.ToString());
 
         var dict = string.Join('\n', chars.Where(c => !char.IsControl(c)));
         sink.WriteText("dict.txt", dict);

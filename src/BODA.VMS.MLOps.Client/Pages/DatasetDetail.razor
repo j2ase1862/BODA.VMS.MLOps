@@ -140,7 +140,7 @@ else
             }
             <AuthorizeView Roles="Engineer,Admin" Context="eng2">
                 <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.CallSplit"
-                           OnClick="AutoSplitAsync">자동 분할 8:2</MudButton>
+                           OnClick="AutoSplitAsync">자동 분할 70:15:15</MudButton>
             </AuthorizeView>
         </div>
     </MudPaper>
@@ -553,8 +553,14 @@ else
     {
         try
         {
-            await Api.SetSplitAsync(Id, _selection.ToArray(), split);
-            Snackbar.Add($"{_selection.Count}장을 {Display.SplitText(split)} 으로 옮겼습니다", Severity.Success);
+            var moved = await Api.SetSplitAsync(Id, _selection.ToArray(), split);
+            // 판에 담겨 굳은 사진은 옮겨지지 않는다 — 몇 장이 왜 남았는지 말해 준다 (조용히 남으면 옮긴 줄 안다)
+            var kept = new List<string>();
+            if (moved.KeptLearned > 0) kept.Add($"{moved.KeptLearned}장은 지난 판에서 학습에 써서 시험이 될 수 없습니다");
+            if (moved.KeptHeldOut > 0) kept.Add($"{moved.KeptHeldOut}장은 지난 판의 시험 사진이라 그대로 시험입니다");
+            Snackbar.Add($"{moved.Changed}장을 {Display.SplitText(split)} 으로 옮겼습니다"
+                         + (kept.Count > 0 ? " — " + string.Join(", ", kept) : ""),
+                kept.Count > 0 ? Severity.Warning : Severity.Success);
             _dataset = await Api.DatasetAsync(Id);
             await LoadImagesAsync();
         }
@@ -625,22 +631,27 @@ else
     }
 
     /// <summary>
-    /// 데이터셋의 모든 사진을 다시 나눈다 — 직접 정한 분할(시험 포함)도 덮어쓰므로 먼저 묻는다 (ML-10).
+    /// 아직 판에 담기지 않은 사진을 다시 나눈다 — 그 사진들에 직접 정해 둔 분할은 덮어쓰므로 먼저 묻는다 (ML-10).
+    /// 판에 담겨 굳은 사진은 서버가 건드리지 않는다: 학습에 쓴 사진이 시험으로 가면 그 시험 점수는 모델이 이미 본 사진으로 낸 것이 된다.
     /// </summary>
     private async Task AutoSplitAsync()
     {
-        var count = _dataset?.Stats?.ImageCount ?? _total;
-        var ok = await Dialogs.ShowMessageBox("자동 분할 8:2",
-            $"이 데이터셋의 사진 {count}장 모두를 학습 8 : 검증 2 로 다시 나눕니다. "
-            + "[분할 지정] 으로 직접 정해 둔 분할(시험 포함)도 모두 덮어쓰고 되돌릴 수 없습니다. "
-            + "이미 만든 데이터셋 버전은 바뀌지 않습니다.",
-            yesText: "다시 나누기", cancelText: "취소");
+        var ok = await Dialogs.ShowMessageBox("자동 분할 70:15:15",
+            "아직 데이터셋 버전에 담기지 않은 사진을 학습 70 : 검증 15 : 시험 15 로 나눕니다. "
+            + "그 사진들에 [분할 지정] 으로 직접 정해 둔 분할은 덮어씁니다. "
+            + "이미 버전에 담긴 사진은 그대로 둡니다 — 학습에 쓴 사진이 시험으로 가면 모델을 채점할 수 없게 되기 때문입니다. "
+            + "시험 사진은 학습에 쓰이지 않고, 모델을 채점할 때만 씁니다.",
+            yesText: "나누기", cancelText: "취소");
         if (ok != true) return;
 
         try
         {
-            var counts = await Api.AutoSplitAsync(Id, 0.8, 0.2);
-            Snackbar.Add($"학습 {counts.GetValueOrDefault("train")} · 검증 {counts.GetValueOrDefault("val")} 으로 나눴습니다", Severity.Success);
+            var r = await Api.AutoSplitAsync(Id);
+            Snackbar.Add(r.Assigned == 0
+                    ? $"새로 나눌 사진이 없습니다 — {r.Locked}장 모두 이미 버전에 담겨 굳었습니다"
+                    : $"{r.Assigned}장을 나눴습니다 → 학습 {r.Train} · 검증 {r.Val} · 시험 {r.Test}"
+                      + (r.Locked > 0 ? $" (버전에 담긴 {r.Locked}장은 그대로)" : ""),
+                Severity.Success);
             _dataset = await Api.DatasetAsync(Id);
             await LoadImagesAsync();
         }

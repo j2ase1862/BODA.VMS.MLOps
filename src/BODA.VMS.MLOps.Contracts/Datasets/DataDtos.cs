@@ -101,7 +101,22 @@ public sealed record AddImagesRequest(Guid[] ImageIds, DatasetSplit Split = Data
 
 public sealed record SetSplitRequest(Guid[] ImageIds, DatasetSplit Split);
 
-public sealed record AutoSplitRequest(double TrainRatio = 0.8, double ValRatio = 0.2);
+/// <summary>
+/// 비율로 나눈다. 나머지(1 − 학습 − 검증)가 시험이다. 기본은 70/15/15 —
+/// 시험이 0 이면 모델을 채점할, 학습 때 보지 않은 사진이 한 장도 없다.
+/// </summary>
+public sealed record AutoSplitRequest(double TrainRatio = 0.7, double ValRatio = 0.15);
+
+/// <summary>
+/// 자동 분할의 결과. 분할별 장수는 데이터셋 전체의 지금 모습이고, <see cref="Assigned"/> 가 이번에 나눈 장수다.
+/// </summary>
+/// <param name="Locked">이미 판에 담겨 굳은 사진 — 건드리지 않았다</param>
+public sealed record AutoSplitResultDto(int Train, int Val, int Test, int Assigned, int Locked);
+
+/// <param name="Changed">분할을 바꾼 장수</param>
+/// <param name="KeptHeldOut">시험으로 굳어 있어 옮기지 않은 장수</param>
+/// <param name="KeptLearned">학습·검증에 쓴 적이 있어 시험으로 옮기지 않은 장수</param>
+public sealed record SetSplitResultDto(int Changed, int KeptHeldOut, int KeptLearned);
 
 // ───────────── 라벨링 ─────────────
 
