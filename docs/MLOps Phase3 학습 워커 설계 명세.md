@@ -111,6 +111,10 @@ Queued ─assign→ Assigned ─worker ack→ Preparing ─script start→ Runni
   `torch.cuda.is_available()`, GPU 이름·메모리, `transformers.__version__ >= 4.52`, `onnxruntime` 프로바이더, 디스크 여유, 스크립트 해시. 결과를 `register` 로 보고. 실패 항목이 있으면 워커 상태 `Disabled(진단 실패)` 로 표시하고 작업을 받지 않는다.
 - 허용 목록 밖 패키지 설치 요청(작업 하이퍼파라미터·스크립트 갱신 포함)은 거부하고 감사 로그.
 - SSL 검사 백신(Avast 등) 환경: 워커는 서버로만 통신하므로 무관. venv 부트스트랩의 pip 만 영향 → 번들 사용 또는 `truststore` 선설치.
+- **OCR 은 두 번째 venv(`venv-ocr`)** 에서 돈다 (`requirements-ocr.txt` — paddlepaddle-gpu 3.1.1 · paddle2onnx 2.1.0). 워커 시작 때가 아니라
+  첫 OCR 작업의 Preparing 에서 만들고, PaddleOCR 소스(판은 `paddleocr-version.txt`, 오프라인이면 번들의 zip)를 캐시에 풀어 `PADDLEOCR_REPO_DIR` 로 넘긴다.
+  진단은 `worker_diag.py --paddle`. 실패해도 워커는 Disabled 가 되지 않는다 — 그 작업만 PrepareError 로 끝나고 다른 학습은 계속 받는다.
+  스크립트가 어느 venv 에서 도는지는 `TrainingScriptExtensions.PythonEnv` 가 정한다.
 
 ---
 
@@ -188,7 +192,7 @@ Queued ─assign→ Assigned ─worker ack→ Preparing ─script start→ Runni
 - 서비스 세션 0 에서의 CUDA 접근 — 일부 드라이버/보안 정책에서 제한. 대안: 로그온 세션의 사용자 프로세스로 실행(스케줄러 작업) 또는 지정 계정.
 - 데이터셋 export 의 전송 형식 — zip 단일 파일 vs 매니페스트 + 파일 단위 병렬 다운로드(재개 가능). 대형(수십 GB) 데이터셋이면 후자.
 - 학습 중간 체크포인트 업로드(장시간 작업의 워커 손실 대비) 도입 여부.
-- OCR(PaddlePaddle) 환경을 같은 venv 에 둘지 별도 venv 로 분리할지 — paddle 과 torch 의 CUDA 의존 충돌 검토.
+- ~~OCR(PaddlePaddle) 환경을 같은 venv 에 둘지 별도 venv 로 분리할지~~ → 분리 (v0.5, §6).
 - 워커 다중 GPU(같은 PC 2 GPU) 지원 시점.
 
 ## 변경 이력
@@ -198,3 +202,4 @@ Queued ─assign→ Assigned ─worker ack→ Preparing ─script start→ Runni
 | v0.2 | 2026-09-10 | §10 설치 패키지 실물 반영(MSI 프로젝트·LocalSystem·설정 경로·오프라인 번들·파일 로그·CLI). 실증: 허용 목록 결함 2건 수정(`transformers<5` 가 rfdetr≥1.9 와 충돌 → `>=5.1,<6`; `torch<2.8` 이 PyPI CPU 빌드를 끌어옴 → `<2.7`, cu124 Windows wheel 은 2.6.0 까지), 진단에 CPU 빌드 검출 추가. 실 GPU(RTX 4060) 한 바퀴 통과: 제출 → 워커 → D-FINE 2 에폭 → ONNX 검증 → Candidate(약 50초). 남은 것: 실제 서비스 설치(세션 0 CUDA) 현장 확인, `train_dfine.py` 학습 곡선 아티팩트, `pretrainedRef` 없는 작업의 제출 시점 거부 |
 | v0.3 | 2026-09-10 | MSI 0.1.0 실제 설치 확인(dev PC): 서비스 LocalSystem 에서 **CUDA 잡힘 → §13 첫 항목은 이 환경에서 해소**, 서비스 경유 실 학습 Candidate 등록. 발견·수정: ① PATH 의 다른 버전(3.14)으로 venv 를 만들다 torch 설치 실패 → 기반 파이썬 버전 검증(3.12/3.11 만) + 명확한 오류 문구 ② pip 도중 실패한 반쪽 venv 가 완성품으로 오인돼 Disabled 에 갇힘 → `venv\.complete` 마커, 없으면 지우고 재생성 ③ `diag` 가 환경변수(Worker__*)를 읽도록. 버전 0.1.1. **업그레이드 설치 실물 확인**: 속성 없이 `/qn` → AppSearch 가 worker.json 을 찾아(WORKERCONFIGURED) 시작 컴포넌트 설치, configure CA 는 건너뜀, RemoveExistingProducts 후 StartServices 로 서비스 Running, 파일 0.1.1.0, worker.json(PythonExe 포함) 유지 |
 | v0.4 | 2026-10-21 | §7 에 검사 중 학습 막기 계획 추가 (AutoRun 신호 · 학습 중이면 중단 후 대기열 · 시도 횟수는 올리지 않음) |
+| v0.5 | 2026-12-17 | §6 OCR venv 분리 (§13 미결 해소). dev PC 실증: paddle 3.1.1 GPU 한 벌로 학습 → 내보내기 → paddle2onnx 2.1.0 변환, VMS `PaddleOcrOnnxEngine` 결과와 스크립트 검증 일치. 함께 고친 것: 배치가 `Train.sampler.first_bs` 로 가야 듣는다, VRAM 이 차면 오류 없이 느려져 `FLAGS_gpu_memory_limit_mb` 로 OOM 으로 바꾼다, ONNX 에 `model_format=ppocr`·문자 사전을 새긴다, 레지스트리는 PP-OCR 에 'names' 를 요구하지 않는다 |

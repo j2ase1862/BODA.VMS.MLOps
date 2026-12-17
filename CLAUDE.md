@@ -256,6 +256,12 @@ Blazor 쪽 `_samIndex` 를 스스로 계산하지 마세요.
 ResolutionImpossible 입니다. 범위를 바꾸면 `py -3.12 -m venv` 로 빈 환경에 실제로 설치해 `worker_diag.py` 가 `+cu124` 를 보고하는지
 확인하세요 (2026-09-10 실증). `worker_diag.py` 는 CPU 빌드(`torch.version.cuda is None`)를 실패 항목으로 냅니다.
 
+**OCR 학습은 두 번째 venv(`venv-ocr`)에서 돕니다.** `TrainingScriptExtensions.PythonEnv` 가 스크립트마다 venv 를 정하고,
+OCR venv 는 첫 OCR 작업 때 만듭니다(`requirements-ocr.txt` · `paddleocr-version.txt`). **paddle 과 paddle2onnx 의 판은 짝으로만 바꿉니다** —
+paddle2onnx 2.1.0 은 Windows 에서 paddle 3.1.x 하고만 import 되고 3.3 이 내보낸 모델은 변환하지 못해, 한쪽만 올리면 학습이 끝까지 돈 뒤
+마지막 변환에서 죽습니다. 그리고 **Windows 는 VRAM 이 차면 오류 없이 수십 배 느려집니다** (공유 메모리로 넘김). `train_ppocr.py` 가
+`FLAGS_gpu_memory_limit_mb` 를 거는 이유이고, PP-OCRv4 의 배치는 loader 가 아니라 `Train.sampler.first_bs` 가 정합니다 (2026-12-16 실증).
+
 **워커 설치 패키지는 솔루션 밖입니다.** `src/BODA.VMS.MLOps.TrainWorker.Setup`(WiX 6)은 빌드마다 워커를 self-contained 로
 publish 하므로 slnx 에 넣지 않았습니다. `dotnet build src/BODA.VMS.MLOps.TrainWorker.Setup -c Release` 로 따로 만듭니다.
 MSI 문자열은 코드페이지 949 라 `—`·`▸`·`…` 같은 문자를 속성값·대화상자 텍스트에 넣으면 WIX0311 로 막힙니다(주석은 괜찮습니다).

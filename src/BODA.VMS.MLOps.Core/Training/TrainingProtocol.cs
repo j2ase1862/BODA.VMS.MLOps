@@ -30,9 +30,15 @@ public sealed class TrainingProtocolTracker
             _status.Loss, _status.Accuracy, OnnxPath, kind == TrainingOutputKind.Error ? LastError : null);
     }
 
-    /// <summary>GPU 메모리 부족 — 로그에서 감지하면 batch 반감 재시도 1회 (Phase 3 §5.2)</summary>
+    /// <summary>
+    /// GPU 메모리 부족 — 로그에서 감지하면 batch 반감 재시도 1회 (Phase 3 §5.2).
+    /// PaddlePaddle 은 <c>ResourceExhaustedError: Out of memory error on GPU 0</c> 로 낸다. 그것도
+    /// <c>train_ppocr.py</c> 가 <c>FLAGS_gpu_memory_limit_mb</c> 로 상한을 걸 때만이다 — 상한이 없으면 Windows 가
+    /// 공유 메모리로 넘겨 오류 없이 수십 배 느려진다 (2026-12-16 실증).
+    /// </summary>
     public static bool IsCudaOom(string line) =>
         line.Contains("CUDA out of memory", StringComparison.OrdinalIgnoreCase) ||
         line.Contains("CUDA error: out of memory", StringComparison.OrdinalIgnoreCase) ||
-        line.Contains("OutOfMemoryError", StringComparison.OrdinalIgnoreCase);
+        line.Contains("OutOfMemoryError", StringComparison.OrdinalIgnoreCase) ||
+        line.Contains("Out of memory error on GPU", StringComparison.OrdinalIgnoreCase);
 }

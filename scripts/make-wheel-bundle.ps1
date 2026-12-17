@@ -14,6 +14,10 @@
 
   검증: 마지막에 임시 venv 를 만들어 번들만으로 설치가 되는지 확인한다 (-SkipVerify 로 생략).
 
+  OCR: requirements-ocr.txt(paddle 3.1.1 GPU · paddle2onnx 2.1.0 …)의 wheel 과 PaddleOCR 소스 압축본
+  (PaddleOCR-<태그>.zip, 태그는 paddleocr-version.txt)도 같은 폴더에 받는다. 워커는 첫 OCR 작업 때 이것으로
+  두 번째 venv(venv-ocr)를 만든다. 번들이 약 3GB 커진다 — OCR 을 쓰지 않는 현장이면 -SkipOcr.
+
 .PARAMETER Output
   wheel 을 모을 폴더. 기본값은 Setup 프로젝트의 WheelBundle\.
 
@@ -28,7 +32,8 @@
 param(
     [string]$Output = "",
     [string]$Python = "",
-    [switch]$SkipVerify
+    [switch]$SkipVerify,
+    [switch]$SkipOcr
 )
 
 $ErrorActionPreference = "Stop"
@@ -37,6 +42,8 @@ $ErrorActionPreference = "Stop"
 if (-not $Output) { $Output = Join-Path $PSScriptRoot "..\src\BODA.VMS.MLOps.TrainWorker.Setup\WheelBundle" }
 $req = Join-Path $PSScriptRoot "requirements-allowlist.txt"
 if (-not (Test-Path $req)) { throw "requirements-allowlist.txt 가 없습니다: $req" }
+$reqOcr = Join-Path $PSScriptRoot "requirements-ocr.txt"
+if (-not $SkipOcr -and -not (Test-Path $reqOcr)) { throw "requirements-ocr.txt 가 없습니다: $reqOcr" }
 
 if (-not $Python) {
     $Python = (& py -3.12 -c "import sys;print(sys.executable)" 2>$null)
@@ -67,6 +74,27 @@ if (-not $torch) { throw "torch wheel 이 없습니다" }
 if ($torch.Name -notmatch "\+cu\d+") { throw "torch 가 CUDA 빌드가 아닙니다: $($torch.Name) — requirements 의 cu124 인덱스·버전 범위를 확인하세요" }
 Write-Host "torch: $($torch.Name)"
 
+# OCR venv 용 wheel + PaddleOCR 소스 압축본
+if (-not $SkipOcr) {
+    & $Python -m pip wheel --disable-pip-version-check -r $reqOcr -w $Output
+    if ($LASTEXITCODE -ne 0) { throw "pip wheel(requirements-ocr.txt) 실패 (exit $LASTEXITCODE)" }
+    $paddle = Get-ChildItem $Output -Filter "paddlepaddle_gpu-*.whl" | Select-Object -First 1
+    if (-not $paddle) { throw "paddlepaddle-gpu wheel 이 없습니다 — requirements-ocr.txt 의 paddle 인덱스를 확인하세요" }
+    Write-Host "paddle: $($paddle.Name)"
+
+    $tag = (Get-Content (Join-Path $PSScriptRoot "paddleocr-version.txt") | ForEach-Object { $_.Trim() } |
+        Where-Object { $_ -and -not $_.StartsWith("#") } | Select-Object -First 1)
+    if ($tag -notmatch '^v?\d+\.\d+(\.\d+)?$') { throw "paddleocr-version.txt 의 태그가 이상합니다: '$tag'" }
+    $zip = Join-Path $Output "PaddleOCR-$tag.zip"
+    if (-not (Test-Path $zip)) {
+        $url = "https://github.com/PaddlePaddle/PaddleOCR/archive/refs/tags/$tag.zip"
+        Write-Host "PaddleOCR 소스: $url"
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
+    }
+    Write-Host "PaddleOCR 소스: $zip ($([math]::Round((Get-Item $zip).Length / 1MB, 1)) MB)"
+}
+
 # 2) 번들만으로 설치되는지 임시 venv 로 확인
 if (-not $SkipVerify) {
     $tmp = Join-Path $env:TEMP ("wheel-verify-" + [guid]::NewGuid().ToString("N"))
@@ -84,6 +112,25 @@ if (-not $SkipVerify) {
     if (-not $ok) { throw "번들만으로 설치가 되지 않습니다 — 위 pip 출력에서 빠진 패키지를 확인하세요" }
     if (-not $importsOk) { throw "번들 venv 에서 학습 스크립트 import 가 실패합니다 — 위 FAIL 항목의 패키지를 requirements-allowlist.txt 에 추가하세요" }
     Write-Host "검증 통과: 번들만으로 전체 설치 + 학습 스크립트 import 확인"
+
+    if (-not $SkipOcr) {
+        # OCR venv — paddle 과 paddle2onnx 의 짝은 import 해 봐야 안다 (판이 어긋나면 paddle2onnx 가 DLL 오류로 죽는다)
+        $tmpOcr = Join-Path $env:TEMP ("wheel-verify-ocr-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+        Write-Host "OCR 검증 venv: $tmpOcr"
+        & $Python -m venv $tmpOcr
+        & (Join-Path $tmpOcr "Scripts\python.exe") -m pip install --disable-pip-version-check --no-index --find-links $Output -r $reqOcr
+        $ocrOk = ($LASTEXITCODE -eq 0)
+        $ocrFailures = @()
+        if ($ocrOk) {
+            $diag = & (Join-Path $tmpOcr "Scripts\python.exe") (Join-Path $PSScriptRoot "worker_diag.py") --paddle 2>$null | ConvertFrom-Json
+            $ocrFailures = @($diag.failures)
+            Write-Host ("OCR 패키지: " + (($diag.packages.PSObject.Properties | ForEach-Object { "$($_.Name) $($_.Value)" }) -join ", "))
+        }
+        Remove-Item -Recurse -Force $tmpOcr -ErrorAction SilentlyContinue
+        if (-not $ocrOk) { throw "번들만으로 OCR venv 설치가 되지 않습니다 — 위 pip 출력에서 빠진 패키지를 확인하세요" }
+        if ($ocrFailures.Count -gt 0) { throw ("OCR venv 진단 실패: " + ($ocrFailures -join "; ")) }
+        Write-Host "검증 통과: 번들만으로 OCR venv 설치 + paddle · paddle2onnx import 확인"
+    }
 }
 
 Write-Host "다음: dotnet build src\BODA.VMS.MLOps.TrainWorker.Setup -c Release  → bin\Release\BODA-VMS-TrainWorker-<버전>-offline\"

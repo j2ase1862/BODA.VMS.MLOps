@@ -22,7 +22,11 @@ public sealed class WorkerOptions
     public string CacheRoot { get; set; } = "";
     /// <summary>지정하면 venv 부트스트랩을 건너뛰고 이 파이썬을 쓴다 (예: 기존 torch 환경)</summary>
     public string? PythonExe { get; set; }
-    /// <summary>오프라인 wheel 번들 폴더 (pip --no-index --find-links)</summary>
+    /// <summary>지정하면 OCR venv 부트스트랩을 건너뛰고 이 파이썬으로 train_ppocr.py 를 돌린다 (paddle 3.1.x + paddle2onnx 2.1.0 이어야 한다)</summary>
+    public string? OcrPythonExe { get; set; }
+    /// <summary>지정하면 PaddleOCR 소스를 풀지 않고 이 저장소(tools/train.py 가 있는 곳)를 쓴다</summary>
+    public string? PaddleOcrRepoDir { get; set; }
+    /// <summary>오프라인 wheel 번들 폴더 (pip --no-index --find-links). PaddleOCR-&lt;태그&gt;.zip 도 여기서 찾는다</summary>
     public string? WheelBundleDir { get; set; }
     /// <summary>venv 를 만들 기반 파이썬 (기본: py -3.12)</summary>
     public string BasePythonVersion { get; set; } = "3.12";
@@ -45,6 +49,10 @@ public sealed class WorkerOptions
 
     public string ResolvedCacheRoot() => string.IsNullOrWhiteSpace(CacheRoot) ? DefaultRoot : Path.GetFullPath(CacheRoot);
     public string VenvDir => Path.Combine(ResolvedCacheRoot(), "venv");
+    /// <summary>OCR(paddle) venv — 첫 OCR 작업 때 만든다</summary>
+    public string OcrVenvDir => Path.Combine(ResolvedCacheRoot(), "venv-ocr");
+    /// <summary>풀어 둔 PaddleOCR 소스 (태그별 하위 폴더)</summary>
+    public string PaddleOcrRoot => Path.Combine(ResolvedCacheRoot(), "paddleocr");
     public string DatasetsDir => Path.Combine(ResolvedCacheRoot(), "datasets");
     public string PretrainedDir => Path.Combine(ResolvedCacheRoot(), "pretrained");
     public string JobsDir => Path.Combine(ResolvedCacheRoot(), "jobs");

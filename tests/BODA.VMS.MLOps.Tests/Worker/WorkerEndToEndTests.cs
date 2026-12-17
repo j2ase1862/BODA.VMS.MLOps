@@ -7,6 +7,7 @@ using BODA.VMS.MLOps.Core.Domain;
 using BODA.VMS.MLOps.Tests.Server;
 using BODA.VMS.MLOps.TrainWorker;
 using BODA.VMS.MLOps.TrainWorker.Agent;
+using BODA.VMS.MLOps.TrainWorker.Environment;
 using BODA.VMS.MLOps.TrainWorker.Jobs;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -55,6 +56,7 @@ public class WorkerEndToEndTests : IClassFixture<MlopsApiFactory>, IDisposable
             new ScriptStore(client, opt, NullLogger<ScriptStore>.Instance),
             new TrainingProcessHost(NullLogger<TrainingProcessHost>.Instance),
             inspection ?? new FakeInspectionSignal(),
+            new PythonEnvironment(opt, NullLogger<PythonEnvironment>.Instance),
             opt, NullLogger<JobRunner>.Instance);
         return (runner, client, options);
     }

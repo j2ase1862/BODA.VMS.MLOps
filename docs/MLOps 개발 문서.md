@@ -259,7 +259,7 @@ VMS 쪽 검토 결과 (2026-10-21, VMS PR 머지 때 확정):
 | 검출 백본 | D-FINE(Apache 2.0), RT-DETRv2 / D-FINE 계열(Apache 2.0), RF-DETR(Apache 2.0), YOLOX(Apache 2.0), PP-YOLOE(Apache 2.0) | Ultralytics YOLOv5/8/11(AGPL-3.0), YOLOv9(GPL-3.0), YOLOv10(AGPL-3.0) — Enterprise License 보유 사이트 전용 옵션 |
 | 세그멘테이션 | RF-DETR-Seg(Apache 2.0), torchvision Mask R-CNN(BSD) | YOLOv8-seg(AGPL) |
 | 분류·이상탐지 | torchvision(BSD), anomalib(Apache 2.0) | — |
-| OCR | PaddleOCR(Apache 2.0) | — |
+| OCR | PaddleOCR(Apache 2.0), paddlepaddle-gpu · paddle2onnx(Apache 2.0), albumentations(MIT), opencv-contrib-python(Apache 2.0) — 워커의 OCR venv(`requirements-ocr.txt`) | paddleocr 2.x pip 패키지(PyMuPDF·AGPL 의존) — 학습은 저장소 소스로 한다 |
 | 라벨링 보조 | MobileSAM(Apache 2.0), DINOv2 백본(Apache 2.0) | SAM 2 는 Apache 2.0 이나 가중치 조건 확인 후 |
 | 프레임워크 | torch(BSD), transformers(Apache 2.0), onnxruntime(MIT), onnxruntime-web(MIT) | — |
 | 라벨링 UI 임베드 후보 | CVAT(MIT) | Label Studio(Apache 2.0 이나 Enterprise 기능 분리 주의) |

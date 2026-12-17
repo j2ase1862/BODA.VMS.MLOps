@@ -16,6 +16,29 @@ public class ModelRegistryApiTests : IClassFixture<MlopsApiFactory>
     private readonly MlopsApiFactory _f;
     public ModelRegistryApiTests(MlopsApiFactory f) => _f = f;
 
+    /// <summary>
+    /// PP-OCR 인식 모델은 'names' 없이 등록된다 — 출력이 클래스가 아니라 글자라 계열의 클래스와 맞출 것이 없다.
+    /// 막혀 있던 동안 워커가 학습을 끝내고 올린 OCR 모델이 MissingNames 로 거부됐다 (PpOcrWorkerEndToEndTests 에서 발견).
+    /// </summary>
+    [Fact]
+    public async Task Ppocr_model_registers_without_names_and_keeps_the_family_classes()
+    {
+        var eng = await _f.EngineerAsync();
+        var ocr = await CreateModelAsync(eng, "ocr-family", TaskType.Ocr, ["text"]);
+        var res = await UploadVersionAsync(eng, ocr.Id, OnnxStubs.Bytes(OnnxStubs.PpOcrRecStub));
+        res.StatusCode.Should().Be(HttpStatusCode.Created, await res.Content.ReadAsStringAsync());
+        var v = (await res.Content.ReadFromJsonAsync<ModelVersionDto>(Json))!;
+        v.Format.Should().Be(ModelFormat.PpOcr);
+        v.Classes.Should().Equal("text");
+        v.Metadata.Should().ContainKey("character");
+
+        // 규약과 작업 유형이 어긋나는 것은 그대로 막는다
+        var det = await CreateModelAsync(eng, "ocr-into-det");
+        var bad = await UploadVersionAsync(eng, det.Id, OnnxStubs.Bytes(OnnxStubs.PpOcrRecStub));
+        bad.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await ErrorAsync(bad))!.Code.Should().Be(ErrorCodes.TaskTypeMismatch);
+    }
+
     [Fact]
     public async Task Upload_creates_candidate_and_duplicate_returns_existing()
     {

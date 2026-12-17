@@ -47,8 +47,27 @@ public enum PretrainedRequirement
     NotSupported,
 }
 
+/// <summary>
+/// 스크립트가 도는 파이썬 환경. 워커는 venv 를 둘 둔다 — torch 계열과 PaddlePaddle 은 CUDA 런타임·numpy·opencv 를
+/// 각자 다른 판으로 끌고 와 한 venv 에 넣으면 어느 한쪽이 깨진다.
+/// </summary>
+public enum PythonEnv
+{
+    /// <summary>torch · transformers · anomalib · rfdetr (requirements-allowlist.txt). 워커가 시작할 때 만든다.</summary>
+    Torch,
+    /// <summary>
+    /// paddlepaddle-gpu · paddle2onnx · PaddleOCR 소스 (requirements-ocr.txt). 첫 OCR 작업이 올 때 만든다 —
+    /// OCR 을 쓰지 않는 워커가 몇 GB 를 더 받고, 그 설치가 실패해 다른 학습까지 막히는 일이 없게.
+    /// </summary>
+    Paddle,
+}
+
 public static class TrainingScriptExtensions
 {
+    /// <summary>스크립트가 도는 파이썬 환경</summary>
+    public static PythonEnv PythonEnv(this TrainingScript s) =>
+        s == TrainingScript.TrainPpocr ? Domain.PythonEnv.Paddle : Domain.PythonEnv.Torch;
+
     public static string FileName(this TrainingScript s) => s switch
     {
         TrainingScript.TrainDfine => "train_dfine.py",
@@ -99,7 +118,9 @@ public static class TrainingScriptExtensions
     /// model.safetensors)을 <c>--pretrained</c> 로 준다 → Required. 미러 가중치는 <c>backbone</c> 과 같은 구조여야 한다.</item>
     /// <item><b>TrainYolo</b> — ultralytics 가 <c>yolov8n.pt</c> 를 GitHub 에서 받는다(HF 오프라인 설정과 무관).
     /// 인터넷이 있는 워커면 미러 없이도 돈다 → Optional.</item>
-    /// <item><b>TrainPpocr</b> — 스크립트가 "(선택)" 이라고 못박고 있다 → Optional.</item>
+    /// <item><b>TrainPpocr</b> — 없으면 PaddleOCR 이 처음부터 학습한다(아무것도 받아 오지 않으니 폐쇄망에서도 돈다) → Optional.
+    /// 다만 사진이 적으면 인식률이 크게 떨어지므로 스크립트가 [WARN] 을 낸다. PP-OCRv4 인식 사전학습 가중치
+    /// (<c>en_PP-OCRv4_mobile_rec_pretrained.pdparams</c>)를 미러로 두는 것이 정상 경로다.</item>
     /// </list>
     /// </summary>
     public static PretrainedRequirement PretrainedRequirement(this TrainingScript s) => s switch
