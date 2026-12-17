@@ -8,13 +8,16 @@ namespace BODA.VMS.MLOps.Core.Domain;
 ///
 /// <para>
 /// 가리킬 수 있는 것은 둘이다 — 버전 번호를 못 박거나(<c>@7</c>, <c>@v7</c>),
-/// 단계를 따라가거나(<c>@production</c>, <c>@staging</c>, <c>@candidate</c>).
+/// 단계를 따라가거나(<c>@production</c>, <c>@staging</c>).
 /// 단계를 따라가면 승격·롤백이 그대로 반영된다.
 /// </para>
 /// <para>
-/// <see cref="ModelStage.Retired"/> 는 일부러 받지 않는다. "이제 쓰지 말라" 는 뜻이라
+/// 따라갈 수 있는 단계는 라인이 받을 수 있는 단계(<see cref="ModelStageExtensions.IsDeployable"/>)와 같다.
+/// <see cref="ModelStage.Candidate"/> 는 학습이 끝나면 사람 없이 생기므로, 그것을 따라가는 레시피는
+/// 아무도 승격하지 않은 모델을 라인에 싣는다. <see cref="ModelStage.Retired"/> 는 "이제 쓰지 말라" 는 뜻이라
 /// 레시피가 그것을 가리키는 것 자체가 사고다. 여기서 막으면 저장할 때 걸리고,
 /// 통과시키면 라인에서 검사가 시작될 때야 드러난다.
+/// 번호로 고정한 참조(<c>@7</c>)가 가리키는 버전의 단계는 여기서 알 수 없다 — 그것은 서버가 풀 때 본다.
 /// </para>
 /// </summary>
 public sealed record ModelReference(Guid ModelId, int? Version, string? Stage = null)
@@ -23,7 +26,7 @@ public sealed record ModelReference(Guid ModelId, int? Version, string? Stage = 
     public const string ProductionTag = "production";
 
     /// <summary>레시피가 따라갈 수 있는 단계. 소문자로만 쓴다 (응답 JSON 과 같은 표기).</summary>
-    public static readonly string[] FollowableStages = [ProductionTag, "staging", "candidate"];
+    public static readonly string[] FollowableStages = [ProductionTag, "staging"];
 
     /// <summary>version 이 없고 단계도 지정하지 않았거나 production 이면 운영 버전을 따른다</summary>
     public bool FollowsProduction =>

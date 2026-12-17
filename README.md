@@ -291,11 +291,28 @@ HttpOnly·SameSite=Strict 쿠키를 로그인 때 한 번 내려 줍니다.
 YOLO 파생 모델은 라이선스 필드가 없으면 등록되지 않고, Production 승격에는 Admin 의 라이선스 확인이 더 필요합니다.
 
 스테이지는 Candidate에서 Staging, Production, Retired 순으로 이동합니다. Production 은 모델 계열당 하나뿐이라,
-새 버전이 올라오면 이전 Production 은 Staging 으로 내려갑니다. 롤백은 바인딩 이력에서 이전 버전을 고르는 것으로 끝납니다.
+새 버전이 올라오면 이전 Production 은 Staging 으로 내려갑니다.
 
-레시피 도구에는 `model://{modelId}@{version}` 또는 `model://{modelId}@production` 참조를 저장합니다.
-라인 PC 는 동기화 페이로드에 실린 sha256 으로 아티팩트를 미리 받아 두고, 서버가 없어도 캐시로 검사를 계속합니다.
-아티팩트 응답의 ETag 가 sha256 이라 두 번째 요청부터는 304 로 끝납니다.
+레시피 도구에는 `model://{modelId}@{version}`(버전 고정) 또는 `model://{modelId}@production`·`@staging`(단계 추종)
+참조를 저장합니다. 라인 PC 는 레시피를 열 때 그 참조를 서버에 물어(`/resolve`) sha256 으로 아티팩트를 받아 두고,
+서버가 없어도 캐시로 검사를 계속합니다. 아티팩트 응답의 ETag 가 sha256 이라 두 번째 요청부터는 304 로 끝납니다.
+
+**라인은 Staging·Production 버전만 받습니다.** 학습이 끝나면 Candidate 가 사람 없이 생기므로, 라인이 그것을
+받을 수 있으면 아무도 승격하지 않은 모델이 검사에 쓰입니다. 그래서 세 문을 모두 막습니다 — 단계 추종(`@candidate`),
+번호 고정(`@7` 이 가리키는 버전이 Candidate·Retired 일 때), 버전 id 로 아티팩트를 바로 받기.
+거절은 `409 NotDeployable` 이고 버전 상세의 라인 배포 이력에 "거절됨" 으로 남습니다. Staging 이
+"라인에서 돌려 봐도 좋다" 는 결정이고(Engineer), Production 이 "운영에 쓴다" 는 결정입니다(Admin).
+사람(Engineer 이상)은 화면에서 Candidate 도 내려받습니다 — 그것은 검사에 쓰이는 길이 아닙니다.
+
+**내줄 버전이 없는 것도 "쓰지 말라" 는 답입니다.** 운영에서 내리고 새 버전을 올리지 않았거나 고정한 버전을 지웠으면
+`404 NoVersionToDeploy` 로 답합니다. 라인은 서버에 닿지 못할 때 캐시에 받아 둔 파일로 검사를 잇는데,
+이 답과 `NotDeployable` 에는 그렇게 하지 않습니다 — 그러지 않으면 내린 모델이 캐시가 남은 라인에서 계속 쓰입니다.
+모델 계열 자체가 없을 때(`404 NotFound`)는 서버를 새로 깔았거나 주소가 틀린 고장일 수 있어 캐시본으로 잇습니다.
+그래서 **운영 버전을 바꿀 때는 내리지 말고 새 버전을 올리세요** — 승격이 이전 운영 버전을 Staging 으로 내려 줍니다.
+
+라인의 모델을 되돌리는 길은 참조의 종류를 따릅니다. 단계 추종이면 승격을 되돌리고(이전 버전을 다시 Production 으로),
+버전 고정이면 VisionSetup 에서 레시피가 가리키는 버전을 바꿉니다. [레시피 바인딩] 화면의 연결·롤백은
+기록일 뿐 라인에 전달되지 않습니다.
 
 ### 상위 설계 문서와 다른 점
 
@@ -400,7 +417,8 @@ dotnet user-secrets set "Jwt:Key" "<운영 웹과 같은 키>"
 | Staging · Production 승격, 롤백 | | **항상 사람** |
 | 재학습 권고 | 자동으로 띄움 | 받아들일지는 사람 |
 
-원칙은 둘입니다. **라인에 나가는 결정은 자동화하지 않습니다.**
+원칙은 둘입니다. **라인에 나가는 결정은 자동화하지 않습니다** — 서버가 라인에 내주는 것도
+사람이 승격한 Staging·Production 버전뿐이라, 자동으로 생긴 Candidate 는 레시피가 무엇을 가리키든 라인에 닿지 않습니다.
 그리고 **학습에 무엇이 들어가는지도 사람이 정합니다** — 그래서 재학습 창이 뜨는 판은
 기본으로 `ReviewedOnly` 입니다. 검토하지 않은 사전 라벨을 학습에 흘리면,
 그 오염은 모델이 라인에서 이상하게 굴 때에야 드러납니다.
@@ -450,7 +468,7 @@ dotnet user-secrets set "Jwt:Key" "<운영 웹과 같은 키>"
 | `POST /api/model-versions/{id}/promote` | 스테이지 승격·강등 |
 | `DELETE /api/models/{id}`, `DELETE /api/model-versions/{id}` | 계열·버전 삭제 (위 "지우기" 의 제약) |
 | `GET /api/model-versions/{id}/artifact` | 아티팩트 다운로드 (ETag = sha256) |
-| `GET /api/models/{id}/resolve?stage=production` | 라인 PC 의 참조 해석 |
+| `GET /api/models/{id}/resolve?stage=production` | 라인 PC 의 참조 해석 (`stage=production\|staging` 또는 `version=N` — Staging·Production 버전만) |
 | `PUT /api/recipes/{recipeId}/tools/{toolId}/model` | 바인딩 |
 | `POST /api/model-bindings/{id}/rollback` | 롤백 |
 | `GET /api/recipes/{recipeId}/model-bindings/payload` | 동기화 페이로드 (VMS 프리페치) |

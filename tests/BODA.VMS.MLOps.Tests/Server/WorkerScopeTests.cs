@@ -41,7 +41,7 @@ public class WorkerScopeTests : IClassFixture<MlopsApiFactory>
         [
             "/api/models",
             $"/api/models/{model.Id}",
-            $"/api/models/{model.Id}/resolve?stage=candidate",
+            $"/api/models/{model.Id}/resolve?stage=production",
             $"/api/model-versions/{version.Id}",
             $"/api/model-versions/{version.Id}/artifact",
             "/api/recipes/SCOPE-1/model-bindings",

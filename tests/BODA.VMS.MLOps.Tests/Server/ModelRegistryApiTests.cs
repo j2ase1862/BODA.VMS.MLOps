@@ -175,6 +175,8 @@ public class ModelRegistryApiTests : IClassFixture<MlopsApiFactory>
         var line = await _f.LineAsync();
         var model = await CreateModelAsync(eng, "m-artifact");
         var v = (await (await UploadVersionAsync(eng, model.Id, OnnxStubs.Bytes(OnnxStubs.DeployWithMeta))).Content.ReadFromJsonAsync<ModelVersionDto>(Json))!;
+        // 라인은 스테이징부터 받는다
+        (await eng.PostAsJsonAsync($"/api/model-versions/{v.Id}/promote", new PromoteRequest(ModelStage.Staging), Json)).EnsureSuccessStatusCode();
 
         var res = await line.GetAsync($"/api/model-versions/{v.Id}/artifact");
         res.StatusCode.Should().Be(HttpStatusCode.OK);

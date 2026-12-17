@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using BODA.VMS.MLOps.Contracts;
 using BODA.VMS.MLOps.Contracts.Datasets;
 using BODA.VMS.MLOps.Contracts.Lines;
 using BODA.VMS.MLOps.Contracts.Models;
@@ -161,6 +162,7 @@ public class LineClientTests : IClassFixture<MlopsApiFactory>
         var onnx = OnnxStubs.Bytes(OnnxStubs.DeployWithMeta);
         var version = (await (await UploadVersionAsync(eng, model.Id, onnx, new VersionUploadMeta(Classes: ["good", "defect"])))
             .Content.ReadFromJsonAsync<ModelVersionDto>(Json))!;
+        (await eng.PostAsJsonAsync($"/api/model-versions/{version.Id}/promote", new PromoteRequest(ModelStage.Staging), Json)).EnsureSuccessStatusCode();
 
         var (_, line) = await IssueAsync("LINE-RANGE");
 
@@ -175,6 +177,133 @@ public class LineClientTests : IClassFixture<MlopsApiFactory>
         var downloads = (await eng.GetFromJsonAsync<List<ModelDeliveryDto>>($"/api/models/{model.Id}/deliveries", Json))!
             .Where(d => d.Action == "Downloaded").ToList();
         downloads.Should().HaveCount(1, "첫 조각만 센다");
+    }
+
+    /// <summary>
+    /// 라인으로 나가는 문은 사람이 한 번은 승격한 버전에만 열린다.
+    ///
+    /// <para>학습이 끝나면 후보(Candidate)가 사람 없이 생긴다. 라인이 그것을 받을 수 있으면 —
+    /// 단계를 따라가든(<c>@candidate</c>), 번호로 고정하든(<c>@1</c>), 버전 id 로 파일을 바로 받든 —
+    /// 아무도 승격하지 않은 모델이 검사에 쓰인다. 세 길을 모두 막는다.</para>
+    /// </summary>
+    [Fact]
+    public async Task 라인은_승격하지_않은_버전을_받지_못한다()
+    {
+        var eng = await _f.EngineerAsync();
+        var model = await CreateModelAsync(eng, "line-gate", TaskType.Detection, ["good", "defect"]);
+        var version = (await (await UploadVersionAsync(eng, model.Id, OnnxStubs.Bytes(OnnxStubs.DeployWithMeta),
+                new VersionUploadMeta(Classes: ["good", "defect"])))
+            .Content.ReadFromJsonAsync<ModelVersionDto>(Json))!;
+        version.Stage.Should().Be(ModelStage.Candidate);
+
+        var (_, line) = await IssueAsync("LINE-GATE");
+
+        string[] doors =
+        [
+            $"/api/models/{model.Id}/resolve?stage=candidate",
+            $"/api/models/{model.Id}/resolve?version={version.Number}",
+            $"/api/model-versions/{version.Id}/artifact",
+        ];
+        foreach (var door in doors)
+        {
+            var refused = await line.GetAsync(door);
+            refused.StatusCode.Should().Be(HttpStatusCode.Conflict, door);
+            (await ErrorAsync(refused))!.Code.Should().Be(ErrorCodes.NotDeployable, door);
+        }
+
+        // 사람은 화면에서 후보도 내려받는다 — 그것은 검사에 쓰이는 길이 아니다
+        (await eng.GetAsync($"/api/model-versions/{version.Id}/artifact")).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // 스테이징으로 올리면 열린다 — 단계를 따라가도, 번호로 고정해도
+        (await eng.PostAsJsonAsync($"/api/model-versions/{version.Id}/promote", new PromoteRequest(ModelStage.Staging), Json)).EnsureSuccessStatusCode();
+        (await line.GetFromJsonAsync<ResolveResponse>($"/api/models/{model.Id}/resolve?stage=staging", Json))!
+            .ModelVersionId.Should().Be(version.Id);
+        (await line.GetFromJsonAsync<ResolveResponse>($"/api/models/{model.Id}/resolve?version={version.Number}", Json))!
+            .ModelVersionId.Should().Be(version.Id);
+        (await line.GetAsync($"/api/model-versions/{version.Id}/artifact")).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // 거절한 것도 배포 이력에 남는다 — "라인이 왜 모델을 못 받나" 의 답이 거기 있다
+        var refusals = (await eng.GetFromJsonAsync<List<ModelDeliveryDto>>($"/api/models/{model.Id}/deliveries", Json))!
+            .Where(d => d.Action == "Refused").ToList();
+        refusals.Should().HaveCount(2, "번호로 물은 것과 파일을 바로 받으려던 것");
+        refusals.Should().OnlyContain(d => d.LineId == "LINE-GATE" && d.Stage == nameof(ModelStage.Candidate));
+    }
+
+    /// <summary>
+    /// 내린 버전은 번호로 고정한 레시피에도 더 내려가지 않는다. 후보로 되돌리는 것과 폐기는
+    /// 사람이 "이것은 라인에서 쓰지 말라" 고 정한 것이라, 고정 참조가 그 결정을 건너뛰면 안 된다.
+    /// </summary>
+    [Fact]
+    public async Task 후보로_내리거나_폐기한_버전은_번호로_고정해도_받지_못한다()
+    {
+        var eng = await _f.EngineerAsync();
+        var admin = await _f.AdminAsync();
+        var model = await CreateModelAsync(eng, "line-gate-down", TaskType.Detection, ["good", "defect"]);
+        var version = (await (await UploadVersionAsync(eng, model.Id, OnnxStubs.Bytes(OnnxStubs.DeployWithMeta),
+                new VersionUploadMeta(Classes: ["good", "defect"])))
+            .Content.ReadFromJsonAsync<ModelVersionDto>(Json))!;
+        var (_, line) = await IssueAsync("LINE-DOWN");
+        var pinned = $"/api/models/{model.Id}/resolve?version={version.Number}";
+
+        (await eng.PostAsJsonAsync($"/api/model-versions/{version.Id}/promote", new PromoteRequest(ModelStage.Staging), Json)).EnsureSuccessStatusCode();
+        (await line.GetAsync(pinned)).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        (await eng.PostAsJsonAsync($"/api/model-versions/{version.Id}/promote", new PromoteRequest(ModelStage.Candidate, "라인에서 오검출"), Json)).EnsureSuccessStatusCode();
+        var demoted = await line.GetAsync(pinned);
+        demoted.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        (await ErrorAsync(demoted))!.Code.Should().Be(ErrorCodes.NotDeployable);
+
+        (await admin.PostAsJsonAsync($"/api/model-versions/{version.Id}/promote", new PromoteRequest(ModelStage.Retired), Json)).EnsureSuccessStatusCode();
+        var retired = await line.GetAsync(pinned);
+        retired.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        var error = (await ErrorAsync(retired))!;
+        error.Code.Should().Be(ErrorCodes.NotDeployable);
+        error.Message.Should().Contain("폐기");
+
+        // 폐기 단계를 따라가겠다는 요청도 같은 답이다 (예전에는 서버가 그대로 풀어 주었다)
+        var followRetired = await line.GetAsync($"/api/models/{model.Id}/resolve?stage=retired");
+        followRetired.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        (await ErrorAsync(followRetired))!.Code.Should().Be(ErrorCodes.NotDeployable);
+    }
+
+    /// <summary>
+    /// "내줄 버전이 없다" 와 "그런 모델 계열이 없다" 는 코드가 달라야 한다.
+    ///
+    /// <para>라인은 서버에 닿지 못하면 캐시에 받아 둔 파일로 검사를 잇는다. 운영에서 내리고 새 버전을 올리지 않은 것까지
+    /// 그렇게 이어 가면 내린 모델이 계속 쓰이므로, 그 답은 라인이 "쓰지 말라" 로 읽을 수 있게 따로 표시한다.
+    /// 계열이 없는 것은 서버를 새로 깔았거나 주소가 틀린 고장일 수 있어 종전 코드 그대로 둔다.</para>
+    /// </summary>
+    [Fact]
+    public async Task 내줄_버전이_없는_것과_계열이_없는_것은_코드가_다르다()
+    {
+        var eng = await _f.EngineerAsync();
+        var admin = await _f.AdminAsync();
+        var model = await CreateModelAsync(eng, "line-empty", TaskType.Detection, ["good", "defect"]);
+        var version = (await (await UploadVersionAsync(eng, model.Id, OnnxStubs.Bytes(OnnxStubs.DeployWithMeta),
+                new VersionUploadMeta(Classes: ["good", "defect"])))
+            .Content.ReadFromJsonAsync<ModelVersionDto>(Json))!;
+        (await admin.PostAsJsonAsync($"/api/model-versions/{version.Id}/promote", new PromoteRequest(ModelStage.Staging), Json)).EnsureSuccessStatusCode();
+        (await admin.PostAsJsonAsync($"/api/model-versions/{version.Id}/promote", new PromoteRequest(ModelStage.Production), Json)).EnsureSuccessStatusCode();
+        var (_, line) = await IssueAsync("LINE-EMPTY");
+        (await line.GetAsync($"/api/models/{model.Id}/resolve?stage=production")).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // 운영에서 내리기만 했다 — 운영 추종 참조로는 내줄 것이 없다
+        (await admin.PostAsJsonAsync($"/api/model-versions/{version.Id}/promote", new PromoteRequest(ModelStage.Staging, "오검출"), Json)).EnsureSuccessStatusCode();
+        var empty = await line.GetAsync($"/api/models/{model.Id}/resolve?stage=production");
+        empty.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        var emptyError = (await ErrorAsync(empty))!;
+        emptyError.Code.Should().Be(ErrorCodes.NoVersionToDeploy);
+        emptyError.Message.Should().Contain("운영");
+
+        // 번호로 고정했는데 그 번호가 없다
+        var missing = await line.GetAsync($"/api/models/{model.Id}/resolve?version=99");
+        missing.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await ErrorAsync(missing))!.Code.Should().Be(ErrorCodes.NoVersionToDeploy);
+
+        // 계열 자체가 없다 — 종전 코드 그대로
+        var noModel = await line.GetAsync($"/api/models/{Guid.NewGuid()}/resolve?stage=production");
+        noModel.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await ErrorAsync(noModel))!.Code.Should().Be(ErrorCodes.NotFound);
     }
 
     [Fact]

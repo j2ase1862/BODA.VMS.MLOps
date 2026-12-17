@@ -16,6 +16,19 @@ public static class ErrorCodes
     public const string TooLarge = "TooLarge";
     public const string LicenseRequired = "LicenseRequired";
     public const string InvalidStageTransition = "InvalidStageTransition";
+    /// <summary>
+    /// 라인이 받을 수 없는 단계의 버전이다 (Candidate · Retired). 409 로 나간다.
+    /// 라인 쪽은 이 코드를 "서버에 닿지 못했다" 와 갈라야 한다 — 닿지 못한 것이면 캐시본으로 이어 가지만,
+    /// 이것은 "쓰지 말라" 는 답이라 캐시에 남은 파일로도 이어 가면 안 된다.
+    /// </summary>
+    public const string NotDeployable = "NotDeployable";
+    /// <summary>
+    /// 모델 계열은 있는데 그 참조로 내줄 버전이 없다 — 그 단계에 올라온 버전이 없거나, 고정한 번호의 버전이 없다. 404 로 나간다.
+    /// 이것도 "쓰지 말라" 는 답이다: 운영에서 내리고 새 버전을 올리지 않았는데 라인이 캐시에 남은 옛 운영 모델로 이어 가면,
+    /// 내렸다는 결정이 캐시가 있는 라인에는 닿지 않는다. 계열 자체가 없을 때의 <see cref="NotFound"/> 와는 다르다 —
+    /// 그쪽은 서버를 새로 깔았거나 주소가 틀린 고장일 수 있어 라인이 캐시본으로 검사를 잇는다.
+    /// </summary>
+    public const string NoVersionToDeploy = "NoVersionToDeploy";
     public const string InvalidJobTransition = "InvalidJobTransition";
     public const string InvalidHyperparams = "InvalidHyperparams";
     public const string TaskTypeMismatch = "TaskTypeMismatch";
