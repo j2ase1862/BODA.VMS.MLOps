@@ -122,8 +122,26 @@ public class ExportWriterTests
             Img("d1.jpg", DatasetSplit.Val, Cls("scratch")),
         ]), "mvtec", sink);
 
-        // 학습은 train/good 만 본다. 이상 샘플은 평가용으로 test 아래에 간다.
+        // 학습은 train/good 만 본다. 이상 샘플은 문턱을 맞추는 test 아래에 간다.
         sink.Images.Select(i => i.Path).Should().BeEquivalentTo(["train/good/n1.jpg", "test/good/n2.jpg", "test/scratch/d1.jpg"]);
+    }
+
+    [Fact]
+    public void Mvtec_keeps_the_test_split_out_of_the_folder_the_script_calibrates_on()
+    {
+        // 스크립트는 test/ 로 문턱을 맞춘다. 시험 분할을 거기 함께 내면 채점할 사진으로 문턱을 맞추게 된다 —
+        // 점수는 좋게 나오고 오류는 나지 않는다.
+        var sink = new MemorySink();
+        DatasetExportWriter.Write(new ExportManifest("a", TaskType.Anomaly, ["good", "scratch"], [
+            Img("n1.jpg", DatasetSplit.Train, Cls("good")),
+            Img("n2.jpg", DatasetSplit.Val, Cls("good")),
+            Img("n3.jpg", DatasetSplit.Test, Cls("good")),
+            Img("d1.jpg", DatasetSplit.Train, Cls("scratch")),   // 이상 사진은 학습 분할이어도 학습에 쓰이지 않는다 — 문턱 맞춤 몫
+            Img("d2.jpg", DatasetSplit.Test, Cls("scratch")),
+        ]), "mvtec", sink);
+
+        sink.Images.Select(i => i.Path).Should().BeEquivalentTo([
+            "train/good/n1.jpg", "test/good/n2.jpg", "holdout/good/n3.jpg", "test/scratch/d1.jpg", "holdout/scratch/d2.jpg"]);
     }
 
     [Fact]

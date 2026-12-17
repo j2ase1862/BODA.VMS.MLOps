@@ -5,6 +5,7 @@ using BODA.VMS.MLOps.Contracts.Models;
 using BODA.VMS.MLOps.Core.Domain;
 using BODA.VMS.MLOps.Core.Evaluation;
 using BODA.VMS.MLOps.Core.Inference;
+using BODA.VMS.MLOps.Core.Labeling;
 using BODA.VMS.MLOps.Server.Auth;
 using BODA.VMS.MLOps.Server.Data;
 using BODA.VMS.MLOps.Server.Data.Entities;
@@ -92,7 +93,7 @@ public sealed class EvaluationService(
 
         if (!EvaluationSupport.Supports(version.Model.TaskType, version.Format))
             throw ApiException.BadRequest(ErrorCodes.Validation,
-                $"이 모델은 아직 평가할 수 없습니다 ({version.Model.TaskType} · {version.Format}). 지금은 분류와 OCR(PP-OCR 인식)을 지원합니다.");
+                $"이 모델은 아직 평가할 수 없습니다 ({version.Model.TaskType} · {version.Format}). 지금은 검출(YOLO · D-FINE) · 인스턴스 분할(RF-DETR) · 분류 · 이상탐지 · OCR(PP-OCR 인식)을 지원합니다.");
         if (dataset.TaskType != version.Model.TaskType)
             throw ApiException.BadRequest(ErrorCodes.TaskTypeMismatch,
                 $"데이터셋 버전은 {dataset.TaskType} 인데 모델은 {version.Model.TaskType} 입니다.");
@@ -201,6 +202,9 @@ public sealed class EvaluationService(
             {
                 ModelFormat.Classifier => await ClassifyAsync(run, version, items, images, ct),
                 ModelFormat.PpOcr => await ReadAsync(run, version, items, images, ct),
+                ModelFormat.Yolo or ModelFormat.DFine => await DetectAsync(run, version, items, images, ct),
+                ModelFormat.Anomaly => await AnomalyAsync(run, version, items, images, ct),
+                ModelFormat.RfdetrSeg => await SegmentAsync(run, version, items, images, ct),
                 _ => throw new NotSupportedException($"{version.Format} 은(는) 아직 평가하지 않습니다."),
             };
 
@@ -315,6 +319,182 @@ public sealed class EvaluationService(
         string headline = $"줄 정확도 {report.LineAccuracy:P1} ({report.Correct}/{report.Lines}줄) · 글자 오류율 {report.CharErrorRate:P2}";
         return (metrics, headline, new EvaluationResultDto(
             Order(scored), CharPairs: report.Confusions.Select(c => new EvaluationCharPairDto(c.Expected, c.Read, c.Count)).ToList()));
+    }
+
+    /// <summary>분할의 대표 숫자를 내는 신뢰도 문턱 — 라인 검사 도구(VMS RfdetrSegTool)의 기본값</summary>
+    public const double SegmentationConfidence = 0.5;
+
+    /// <summary>
+    /// 인스턴스 분할 (RF-DETR) — 짝은 검출과 같이 상자로 짓고(윤곽을 감싼 상자 · 같은 클래스 · IoU 0.5),
+    /// 짝이 된 인스턴스마다 마스크가 윤곽과 겹친 정도를 따로 낸다. 런타임처럼 겹친 상자를 거르지 않는다.
+    /// </summary>
+    private async Task<(Dictionary<string, double>, string, EvaluationResultDto)> SegmentAsync(
+        EvaluationRun run, ModelVersion version, List<DatasetSnapshotService.SnapshotItem> items, Dictionary<Guid, Image> images, CancellationToken ct)
+    {
+        var classes = Mapping.Json(version.ClassesJson, Array.Empty<string>());
+        using var session = inference.Open(version);
+        var size = TaskInference.InputSizeOf(session, version);
+        var scored = new List<EvalImage>(items.Count);
+        var maskIou = new List<double?[]>(items.Count);
+
+        int done = 0;
+        foreach (var item in items)
+        {
+            await ProgressAsync(run, done++, ct);
+            var outlines = item.Labels.Where(l => l.Polygon is { Count: >= 3 } && l.BoundingBox() is not null).ToList();
+            var truth = outlines.Select(l => new EvalBox(l.ClassName, Rounded(l.BoundingBox()!.Value))).ToList();
+            using var bitmap = await tasks.DecodeAsync(Required(images, item.ImageId), ct);
+            var instances = await Task.Run(() => tasks.RfdetrSeg(session, bitmap, size, DetectionScoreFloor), ct);
+            var found = instances.Select(s => new EvalBox(
+                s.ClassIndex >= 0 && s.ClassIndex < classes.Length ? classes[s.ClassIndex] : $"#{s.ClassIndex}",
+                Rounded(s.Box), Math.Round(s.Score, 4))).ToList();
+            var image = new EvalImage(item.ImageId, truth, found);
+            // 바닥 점수에서 지은 짝은 문턱을 올려도 바뀌지 않는다 (짝짓기가 점수 높은 순이라) — 마스크 겹침을 여기서 한 번만 잰다
+            var overlaps = new double?[found.Count];
+            foreach (var (t, f, _) in DetectionMetrics.Match(image, double.NegativeInfinity))
+                overlaps[f] = Math.Round(SegMaskOverlap.Iou(instances[f], outlines[t].Polygon!), 4);
+            scored.Add(image);
+            maskIou.Add(overlaps);
+        }
+
+        var report = DetectionMetrics.Build(classes, scored, SegmentationConfidence);
+        if (report.Truth == 0) throw new InvalidOperationException("이 분할에 윤곽(폴리곤) 라벨이 하나도 없습니다 — 놓친 것을 셀 정답이 없습니다.");
+        var matchedOverlaps = report.Images.SelectMany((r, i) => r.FoundMatched.Select((m, f) => m == true ? maskIou[i][f] : null)).OfType<double>().ToList();
+
+        var metrics = new Dictionary<string, double>
+        {
+            ["confidence"] = report.Confidence, ["images"] = scored.Count, ["objects"] = report.Truth,
+            ["missed"] = report.Missed, ["false"] = report.False, ["recall"] = report.Recall ?? 0,
+            ["imagesWithMiss"] = report.ImagesWithMiss, ["imagesWithFalse"] = report.ImagesWithFalse,
+        };
+        if (report.Precision is { } precision) metrics["precision"] = precision;
+        if (report.MeanAveragePrecision is { } map) metrics["mAP50"] = map;
+        if (report.MeanIou is { } iou) metrics["meanIou"] = iou;
+        if (matchedOverlaps.Count > 0) metrics["meanMaskIou"] = matchedOverlaps.Average();
+        foreach (var c in report.PerClass.Where(c => c.Recall is not null)) metrics[$"recall:{c.Name}"] = c.Recall!.Value;
+
+        string headline = $"물체 {report.Truth}개 중 놓침 {report.Missed}개 · 헛검출 {report.False}개 (신뢰도 {report.Confidence:0.00})" +
+                          (report.MeanAveragePrecision is { } m ? $" · mAP50 {m:0.000}" : "") +
+                          (matchedOverlaps.Count > 0 ? $" · 마스크 겹침 {matchedOverlaps.Average():0.000}" : "");
+        static NormBox Rounded(NormBox b) => new(Math.Round(b.X, 5), Math.Round(b.Y, 5), Math.Round(b.Width, 5), Math.Round(b.Height, 5));
+        var order = report.Images.Select((r, i) => (r, i)).OrderByDescending(t => t.r.Missed).ThenByDescending(t => t.r.False).Select(t => t.i);
+        return (metrics, headline, new EvaluationResultDto([], Classes: classes,
+            Images: order.Select(i => new EvaluationImageDto(scored[i].ImageId,
+                scored[i].Truth.Select(b => new EvaluationBoxDto(b.ClassName, b.Box.X, b.Box.Y, b.Box.Width, b.Box.Height)).ToList(),
+                scored[i].Found.Select((b, f) => new EvaluationBoxDto(b.ClassName, b.Box.X, b.Box.Y, b.Box.Width, b.Box.Height, b.Score, maskIou[i][f])).ToList())).ToList(),
+            Confidence: SegmentationConfidence, ScoreFloor: DetectionScoreFloor, NmsIou: null));
+    }
+
+    /// <summary>모델에 문턱이 새겨져 있지 않을 때 쓰는 이상 문턱 — train_anomaly.py 가 점수를 맞춰 내보내는 값이자 라인 도구의 기본값</summary>
+    public const double DefaultAnomalyThreshold = 0.5;
+
+    /// <summary>
+    /// 이상탐지 — 사진마다 이상 점수를 내고, 판에 굳은 클래스(정상 클래스면 정상, 그 밖은 이상)와 견준다.
+    /// 놓침 · 과검은 문턱에 따라 달라지므로 점수를 그대로 남겨 화면이 문턱을 움직여 다시 세게 한다 —
+    /// 대표 숫자는 모델에 새긴 문턱에서 낸다. 라인에서 [Calibrate] 로 다른 문턱을 쓴다면 화면에서 그 값으로 봐야 한다.
+    /// </summary>
+    private async Task<(Dictionary<string, double>, string, EvaluationResultDto)> AnomalyAsync(
+        EvaluationRun run, ModelVersion version, List<DatasetSnapshotService.SnapshotItem> items, Dictionary<Guid, Image> images, CancellationToken ct)
+    {
+        using var session = inference.Open(version);
+        var size = TaskInference.InputSizeOf(session, version);
+        double threshold = ModelTryService.AnomalyThresholdOf(session) ?? DefaultAnomalyThreshold;
+        var scored = new List<EvaluationItemDto>(items.Count);
+
+        int done = 0;
+        foreach (var item in items)
+        {
+            await ProgressAsync(run, done++, ct);
+            var expected = item.Labels.FirstOrDefault(l => l.Shape == AnnotationShape.Classification)?.ClassName;
+            if (expected is null) continue;
+            using var bitmap = await tasks.DecodeAsync(Required(images, item.ImageId), ct);
+            double score = Math.Round((await Task.Run(() => tasks.Anomaly(session, bitmap, size), ct)).Score, 4);
+            bool anomalous = AnomalyMetrics.IsAnomalous(score, threshold);
+            scored.Add(new EvaluationItemDto(item.ImageId, expected, anomalous ? "anomaly" : "normal", score,
+                anomalous != BODA.VMS.MLOps.Core.Export.DatasetExportWriter.IsNormalClass(expected)));
+        }
+        if (scored.Count == 0) throw new InvalidOperationException("이 분할에 정상 · 이상 라벨이 붙은 사진이 없습니다.");
+
+        // 결과에 남기는 값(자릿수를 줄인 점수)으로 채점한다 — 화면이 이 결과로 다시 세면 같은 숫자가 나온다
+        var report = AnomalyMetrics.Build(scored.Select(s => (s.Expected, s.Score)), threshold);
+        var metrics = new Dictionary<string, double>
+        {
+            ["threshold"] = threshold, ["images"] = scored.Count, ["normals"] = report.Normals, ["anomalies"] = report.Anomalies,
+            ["missed"] = report.Missed, ["overkill"] = report.Overkill,
+        };
+        if (report.Recall is { } recall) metrics["recall"] = recall;
+        if (report.OverkillRate is { } overkill) metrics["overkillRate"] = overkill;
+        if (report.Auroc is { } auroc) metrics["auroc"] = auroc;
+        if (report.MaxNormalScore is { } maxNormal) metrics["maxNormalScore"] = maxNormal;
+        if (report.MinAnomalyScore is { } minAnomaly) metrics["minAnomalyScore"] = minAnomaly;
+
+        string headline = $"이상 {report.Anomalies}장 중 놓침 {report.Missed}장 · 정상 {report.Normals}장 중 과검 {report.Overkill}장 (문턱 {threshold:0.00})" +
+                          (report.Auroc is { } a ? $" · AUROC {a:0.000}" : "");
+        // 놓친 이상이 맨 앞 (점수가 낮은 순 — 문턱에서 먼 것부터), 그다음 과검 (점수가 높은 순), 맞은 것은 뒤
+        var ordered = scored.OrderBy(s => s.Correct ? 2 : s.Predicted == "normal" ? 0 : 1)
+            .ThenBy(s => s.Predicted == "normal" ? s.Score : -s.Score).ToList();
+        return (metrics, headline, new EvaluationResultDto(ordered, Threshold: threshold));
+    }
+
+    /// <summary>검출의 대표 숫자를 내는 신뢰도 문턱 — 라인 검사 도구(VMS)의 기본값</summary>
+    public const double DetectionConfidence = 0.25;
+
+    /// <summary>모델 상자를 담는 바닥 점수. 이 아래는 AP 에도 화면의 문턱에도 쓰지 않는다 (돌려 보기와 같은 바닥).</summary>
+    public const double DetectionScoreFloor = ModelTryService.ScoreFloor;
+
+    /// <summary>
+    /// 검출 — 사진마다 모델을 돌려 바닥 점수까지의 상자를 얻고(라인과 같은 NMS), 판에 굳은 상자와 짝을 짓는다.
+    /// 정답이 없는 사진(배경 샘플)도 채점한다: 거기서 나온 상자는 전부 헛검출이다.
+    /// 놓침 · 헛검출은 문턱에 따라 달라지므로 상자를 그대로 남겨 화면이 문턱을 움직여 다시 세게 한다 —
+    /// 대표 숫자는 라인 검사 도구의 기본 문턱에서 낸다.
+    /// </summary>
+    private async Task<(Dictionary<string, double>, string, EvaluationResultDto)> DetectAsync(
+        EvaluationRun run, ModelVersion version, List<DatasetSnapshotService.SnapshotItem> items, Dictionary<Guid, Image> images, CancellationToken ct)
+    {
+        var classes = Mapping.Json(version.ClassesJson, Array.Empty<string>());
+        using var session = inference.Open(version);
+        int inputSize = DetectionInference.InputSizeOf(version);
+        var scored = new List<EvalImage>(items.Count);
+
+        int done = 0;
+        foreach (var item in items)
+        {
+            await ProgressAsync(run, done++, ct);
+            var truth = item.Labels.Select(l => (l.ClassName, Box: l.BoundingBox())).Where(l => l.Box is not null)
+                .Select(l => new EvalBox(l.ClassName, Rounded(l.Box!.Value))).ToList();
+            var found = await inference.InferAsync(session, version.Format, Required(images, item.ImageId), inputSize,
+                DetectionScoreFloor, DetectionPostProcess.DefaultIouThreshold, ct);
+            scored.Add(new EvalImage(item.ImageId, truth, found.Select(d => new EvalBox(
+                d.ClassIndex >= 0 && d.ClassIndex < classes.Length ? classes[d.ClassIndex] : $"#{d.ClassIndex}",
+                Rounded(d.Box), Math.Round(d.Score, 4))).ToList()));
+        }
+
+        var report = DetectionMetrics.Build(classes, scored, DetectionConfidence);
+        if (report.Truth == 0) throw new InvalidOperationException("이 분할에 상자 라벨이 하나도 없습니다 — 놓친 것을 셀 정답이 없습니다.");
+
+        var metrics = new Dictionary<string, double>
+        {
+            ["confidence"] = report.Confidence, ["images"] = scored.Count, ["objects"] = report.Truth,
+            ["missed"] = report.Missed, ["false"] = report.False, ["recall"] = report.Recall ?? 0,
+            ["imagesWithMiss"] = report.ImagesWithMiss, ["imagesWithFalse"] = report.ImagesWithFalse,
+        };
+        if (report.Precision is { } precision) metrics["precision"] = precision;
+        if (report.MeanAveragePrecision is { } map) metrics["mAP50"] = map;
+        if (report.MeanIou is { } iou) metrics["meanIou"] = iou;
+        foreach (var c in report.PerClass.Where(c => c.Recall is not null)) metrics[$"recall:{c.Name}"] = c.Recall!.Value;
+
+        string headline = $"물체 {report.Truth}개 중 놓침 {report.Missed}개 · 헛검출 {report.False}개 (신뢰도 {report.Confidence:0.00})" +
+                          (report.MeanAveragePrecision is { } m ? $" · mAP50 {m:0.000}" : "");
+        // 결과에 남기는 값(자릿수를 줄인 것)으로 채점했다 — 화면이 이 결과로 다시 세면 같은 숫자가 나온다
+        static NormBox Rounded(NormBox b) => new(Math.Round(b.X, 5), Math.Round(b.Y, 5), Math.Round(b.Width, 5), Math.Round(b.Height, 5));
+        static EvaluationBoxDto Dto(EvalBox b, bool truth) =>
+            new(b.ClassName, b.Box.X, b.Box.Y, b.Box.Width, b.Box.Height, truth ? null : b.Score);
+        // 놓친 것이 있는 사진이 앞에, 그다음 헛검출이 있는 사진 — 화면은 문턱을 움직이면 다시 늘어놓는다
+        var order = report.Images.Select((r, i) => (r, i)).OrderByDescending(t => t.r.Missed).ThenByDescending(t => t.r.False).Select(t => t.i);
+        return (metrics, headline, new EvaluationResultDto([], Classes: classes,
+            Images: order.Select(i => new EvaluationImageDto(scored[i].ImageId,
+                scored[i].Truth.Select(b => Dto(b, true)).ToList(), scored[i].Found.Select(b => Dto(b, false)).ToList())).ToList(),
+            Confidence: DetectionConfidence, ScoreFloor: DetectionScoreFloor, NmsIou: DetectionPostProcess.DefaultIouThreshold));
     }
 
     /// <summary>틀린 것이 앞에, 그 안에서는 모델이 확신한 순 — 확신하고 틀린 것이 문턱으로도 걸러지지 않아 가장 위험하다</summary>

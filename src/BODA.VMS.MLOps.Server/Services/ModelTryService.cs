@@ -193,7 +193,7 @@ public sealed class ModelTryService(
     }
 
     /// <summary>모델에 새긴 이상 문턱 (train_anomaly.py 가 0.5 로 맞춰 내보낸다). 없거나 못 읽으면 null — 화면은 0.5 로 시작한다.</summary>
-    private static double? AnomalyThresholdOf(Microsoft.ML.OnnxRuntime.InferenceSession session) =>
+    internal static double? AnomalyThresholdOf(Microsoft.ML.OnnxRuntime.InferenceSession session) =>
         session.ModelMetadata.CustomMetadataMap.TryGetValue("threshold", out var raw)
         && double.TryParse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var t)
         && t > 0 ? t : null;
