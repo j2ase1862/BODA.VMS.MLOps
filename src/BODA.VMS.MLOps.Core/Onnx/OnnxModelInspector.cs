@@ -61,7 +61,13 @@ public static class OnnxModelInspector
         if (!valid) result.Warnings.Add("ONNX 그래프 입출력을 읽지 못했습니다 (protobuf 구조 손상 가능).");
         if (format == ModelFormat.Unknown) result.Warnings.Add("모델 규약을 판별하지 못했습니다 (unknown 으로 등록).");
         if (format == ModelFormat.Yolo) result.Warnings.Add("Ultralytics YOLO 파생 모델 — Enterprise License 확인이 필요합니다.");
-        if (classes is null) result.Warnings.Add("metadata_props 'names' 가 없습니다. 클래스 목록을 입력하세요.");
+        if (format == ModelFormat.PpOcr)
+        {
+            // OCR 은 클래스 대신 글자 사전을 갖는다 — 'names' 경고는 맞지 않는다. 사전이 없으면 라인이 기본 사전으로 읽어 글자가 어긋난다.
+            if (!meta.ContainsKey("character"))
+                result.Warnings.Add("metadata_props 'character'(문자 사전)가 없습니다 — 학습에 쓴 사전을 라인에 따로 넣어야 합니다.");
+        }
+        else if (classes is null) result.Warnings.Add("metadata_props 'names' 가 없습니다. 클래스 목록을 입력하세요.");
         return result;
     }
 

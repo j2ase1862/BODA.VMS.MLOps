@@ -4,6 +4,7 @@ using BODA.VMS.MLOps.Contracts.Workers;
 using BODA.VMS.MLOps.Core.Domain;
 using BODA.VMS.MLOps.Core.Training;
 using BODA.VMS.MLOps.TrainWorker.Agent;
+using BODA.VMS.MLOps.TrainWorker.Environment;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using VMS.Core.Services;
@@ -20,7 +21,7 @@ namespace BODA.VMS.MLOps.TrainWorker.Jobs;
 /// </summary>
 public sealed class JobRunner(
     ServerClient server, DatasetCache datasets, PretrainedCache pretrained, ScriptStore scripts, TrainingProcessHost host,
-    IInspectionSignal inspection, IOptions<WorkerOptions> options, ILogger<JobRunner> logger)
+    IInspectionSignal inspection, PythonEnvironment python, IOptions<WorkerOptions> options, ILogger<JobRunner> logger)
 {
     private readonly WorkerOptions _o = options.Value;
 
@@ -57,6 +58,26 @@ public sealed class JobRunner(
             datasetDir = await datasets.EnsureAsync(a, ct);
             pretrainedDir = await pretrained.EnsureAsync(a.PretrainedFiles, ct);
             scriptPath = await scripts.EnsureAsync(a.ScriptName, a.ScriptSha256, a.ScriptUrl, ct);
+
+            // 스크립트마다 도는 venv 가 다르다 — OCR(paddle)은 첫 작업 때 venv-ocr 와 PaddleOCR 소스를 준비한다.
+            // 실패하면 이 작업만 PrepareError 로 끝나고 워커는 다른 학습을 계속 받는다.
+            var runPython = pythonExe;
+            var packages = caps.Packages;
+            Dictionary<string, string>? scriptEnv = null;
+            if (job.Script.PythonEnv() == PythonEnv.Paddle)
+            {
+                try
+                {
+                    var ocr = await python.EnsureOcrAsync(text => NoteAsync(reporter, logWriter, JobLogLevel.Info, text, ct), ct);
+                    runPython = ocr.PythonExe;
+                    packages = ocr.Packages;
+                    scriptEnv = new Dictionary<string, string> { ["PADDLEOCR_REPO_DIR"] = ocr.RepoDir };
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    throw new PrepareException("OCR 학습 환경 준비 실패: " + ex.Message, ex);
+                }
+            }
             await NoteAsync(reporter, logWriter, JobLogLevel.Info, $"준비 완료 · dataset={datasetDir} · script={Path.GetFileName(scriptPath)}", ct);
             await reporter.FlushAsync(null, ct);
 
@@ -68,9 +89,11 @@ public sealed class JobRunner(
                 // 준비하는 동안 검사가 시작됐을 수 있다. 띄운 뒤 감시에 걸리는 것보다 띄우지 않는 편이 GPU 를 덜 쓴다.
                 if (inspection.IsActive())
                     throw new YieldException("학습을 시작하려는데 이 PC 에서 검사가 돌고 있어 대기열로 되돌렸습니다.");
-                result = await RunOnceAsync(a, hyperparams, pythonExe, scriptPath, datasetDir, pretrainedDir, outputDir, reporter, logWriter, ct);
+                result = await RunOnceAsync(a, hyperparams, runPython, scriptPath, datasetDir, pretrainedDir, outputDir, scriptEnv, reporter, logWriter, ct);
+                // 배치를 비워 둔 작업도 반으로 줄인다 — 스크립트가 쓴 값은 화이트리스트 기본값이다(argparse 와 같다는 것을 시험이 지킨다)
+                var bs = hyperparams.TryGetValue("batch_size", out var given) ? given : HyperparamWhitelist.Find(job.Script, "batch_size")?.Default;
                 if (result.OomDetected && !result.Cancelled && !result.Succeeded && localAttempt == 0
-                    && hyperparams.TryGetValue("batch_size", out var bs) && int.TryParse(bs, out var b) && b > 1)
+                    && int.TryParse(bs, out var b) && b > 1)
                 {
                     localAttempt++;
                     hyperparams["batch_size"] = (b / 2).ToString(CultureInfo.InvariantCulture);
@@ -102,7 +125,7 @@ public sealed class JobRunner(
             var artifacts = await UploadWithRetryAsync(job.Id, files, ct);
             foreach (var w in artifacts.Warnings) logger.LogWarning("아티팩트 경고: {W}", w);
 
-            var repro = new ReproducibilityRecord(a.DatasetManifestHash, a.ScriptSha256, caps.Packages, job.Seed,
+            var repro = new ReproducibilityRecord(a.DatasetManifestHash, a.ScriptSha256, packages, job.Seed,
                 _o.Name, caps.GpuName, caps.PythonVersion, hyperparams);
             await FinishAsync(job.Id, TrainingJobState.Succeeded, null, null, repro, shutdown);
             logger.LogInformation("작업 {Job} 완료 → ModelVersion {V}", job.Id, artifacts.ModelVersionId);
@@ -150,7 +173,8 @@ public sealed class JobRunner(
     }
 
     private async Task<ProcessRunResult> RunOnceAsync(JobAssignment a, Dictionary<string, string> hyperparams, string pythonExe, string scriptPath,
-        string datasetDir, string? pretrainedDir, string outputDir, ProgressReporter reporter, StreamWriter logWriter, CancellationToken ct)
+        string datasetDir, string? pretrainedDir, string outputDir, IReadOnlyDictionary<string, string>? scriptEnv,
+        ProgressReporter reporter, StreamWriter logWriter, CancellationToken ct)
     {
         var job = a.Job;
         var args = TrainingArgumentList.Build(new TrainingArgumentList.Request(
@@ -165,6 +189,8 @@ public sealed class JobRunner(
             ["OMP_NUM_THREADS"] = "4",
             ["VMS_JOB_ID"] = job.Id.ToString("N"),
         };
+        if (scriptEnv is not null)
+            foreach (var (k, v) in scriptEnv) env[k] = v;
 
         await reporter.FlushAsync(TrainingJobState.Running, ct);
         await logWriter.WriteLineAsync($"[worker] run: {pythonExe} {string.Join(' ', args)}");

@@ -3,10 +3,50 @@
   python_version · cuda_available · gpu_name · gpu_mem_mb · cuda_version · packages{name: version}
   onnxruntime_providers[] · failures[]  (failures 가 비어 있지 않으면 서버가 워커를 Disabled 로 표시)
 의존성 없이 동작해야 하므로 모든 import 는 try/except 로 감싼다.
+
+--paddle: OCR venv(requirements-ocr.txt) 진단. 같은 모양의 JSON 을 내지만 서버에 보내지 않는다 —
+워커가 첫 OCR 작업 때 돌리고, 실패하면 그 작업만 실패한다(워커는 Disabled 가 되지 않는다).
 """
 import json
 import platform
 import sys
+
+
+def diagnose_paddle():
+    out = {
+        "python_version": platform.python_version(),
+        "cuda_available": False,
+        "gpu_name": None,
+        "packages": {},
+        "failures": [],
+    }
+    try:
+        import paddle  # noqa
+        out["packages"]["paddlepaddle"] = paddle.__version__
+        if paddle.is_compiled_with_cuda() and paddle.device.cuda.device_count() > 0:
+            out["cuda_available"] = True
+            try:
+                out["gpu_name"] = paddle.device.cuda.get_device_name(0)
+            except Exception:  # noqa
+                pass
+        elif not paddle.is_compiled_with_cuda():
+            out["failures"].append(f"paddle 이 CUDA 빌드가 아닙니다 ({paddle.__version__}) — paddlepaddle-gpu 를 paddle 의 cu126 인덱스에서 받아야 합니다")
+    except Exception as e:  # noqa
+        out["failures"].append(f"paddle import 실패: {type(e).__name__}: {e}")
+    # paddle2onnx 는 paddle 의 common.dll 을 함께 불러, 판이 어긋나면 여기서 죽는다 (2.1.0 ↔ paddle 3.1.x 만)
+    for mod, dist in (("paddle2onnx", "paddle2onnx"), ("onnx", "onnx"), ("onnxruntime", "onnxruntime"), ("cv2", "opencv-python")):
+        try:
+            m = __import__(mod)
+            out["packages"][dist] = getattr(m, "__version__", "?")
+        except Exception as e:  # noqa
+            hint = " — paddle2onnx 2.1.0 은 paddle 3.1.x 하고만 동작합니다" if mod == "paddle2onnx" else ""
+            out["failures"].append(f"{mod} import 실패: {type(e).__name__}: {e}{hint}")
+    return out
+
+
+if "--paddle" in sys.argv[1:]:
+    print(json.dumps(diagnose_paddle(), ensure_ascii=False))
+    sys.exit(0)
 
 result = {
     "python_version": platform.python_version(),

@@ -25,6 +25,6 @@
   </ItemGroup>
   <ItemGroup>
     <!-- 설치 패키지 동봉: 진단 스크립트·허용 목록·train_*.py 초기본 (서버 매니페스트와 다르면 서버 버전으로 교체) -->
-    <None Include="..\..\scripts\worker_diag.py;..\..\scripts\requirements-allowlist.txt;..\..\scripts\train_*.py" Link="scripts\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\scripts\worker_diag.py;..\..\scripts\requirements-allowlist.txt;..\..\scripts\requirements-ocr.txt;..\..\scripts\paddleocr-version.txt;..\..\scripts\train_*.py" Link="scripts\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

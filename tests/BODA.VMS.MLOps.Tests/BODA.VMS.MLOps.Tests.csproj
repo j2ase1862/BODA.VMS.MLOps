@@ -25,5 +25,7 @@
     <!-- 워커 프로토콜 테스트용 가짜 스크립트 + 배포되는 허용 목록(자기 검사 대상) -->
     <None Include="..\..\scripts\train_fake.py" Link="scripts\train_fake.py" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\scripts\requirements-allowlist.txt" Link="scripts\requirements-allowlist.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\scripts\requirements-ocr.txt" Link="scripts\requirements-ocr.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\scripts\paddleocr-version.txt" Link="scripts\paddleocr-version.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

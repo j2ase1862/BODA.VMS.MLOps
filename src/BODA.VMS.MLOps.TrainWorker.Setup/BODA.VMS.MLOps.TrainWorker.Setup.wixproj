@@ -56,7 +56,8 @@
       <MsiName>$(OutputName).msi</MsiName>
     </PropertyGroup>
     <ItemGroup>
-      <BundleWheel Include="$(WheelBundleDir)*.whl;$(WheelBundleDir)*.tar.gz" />
+      <!-- PaddleOCR-<태그>.zip: OCR 학습 소스. 워커가 첫 OCR 작업 때 wheels 폴더에서 찾아 푼다 (PythonEnvironment.PaddleOcrZipName) -->
+      <BundleWheel Include="$(WheelBundleDir)*.whl;$(WheelBundleDir)*.tar.gz;$(WheelBundleDir)PaddleOCR-*.zip" />
       <OfflineCmdLine Include="@echo off" />
       <OfflineCmdLine Include="rem BODA VMS Train Worker - offline install. Run from an elevated (administrator) command prompt." />
       <OfflineCmdLine Include="rem Wheels are copied to this PC and kept: the worker re-syncs its venv from this folder when the package list changes. Do not delete it." />

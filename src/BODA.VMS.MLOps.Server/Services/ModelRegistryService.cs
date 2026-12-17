@@ -140,7 +140,12 @@ public sealed class ModelRegistryService(
             if (!inspection.IsValidProtobuf)
                 throw ApiException.BadRequest(ErrorCodes.UnsupportedFormat, "ONNX(protobuf) 구조를 읽을 수 없습니다.", inspection.Warnings);
 
-            var classes = inspection.Classes ?? (meta?.Classes is { Length: > 0 } ? NormalizeClasses(meta.Classes) : null);
+            // PP-OCR 인식 모델의 출력은 클래스가 아니라 글자다. 글자 목록은 metadata 'character' 에 있고 학습한 데이터셋마다 다르므로
+            // 모델 계열의 클래스(보통 "text" 하나)와 맞출 수 없다 — 계열의 클래스를 그대로 쓴다. 이것이 없던 동안
+            // 워커가 학습을 끝내고 올린 PP-OCR 모델이 MissingNames 로 거부됐다 (2026-12-17, PpOcrWorkerEndToEndTests).
+            var classes = inspection.Format == ModelFormat.PpOcr
+                ? Mapping.Json(model.ClassesJson, Array.Empty<string>())
+                : inspection.Classes ?? (meta?.Classes is { Length: > 0 } ? NormalizeClasses(meta.Classes) : null);
             if (classes is null || classes.Length == 0)
                 throw ApiException.BadRequest(ErrorCodes.MissingNames, "ONNX metadata_props 'names' 가 없습니다. 클래스 목록(meta.classes)을 함께 보내세요.");
 

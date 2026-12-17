@@ -17,8 +17,10 @@ public static class PackageAllowlist
         // 이상탐지 (Apache 2.0)
         "anomalib", "lightning", "pytorch-lightning", "omegaconf", "jsonargparse", "rich", "scikit-learn", "scikit-image", "kornia", "freia",
         "pandas", "python-dotenv", "python_dotenv",
-        // OCR (Apache 2.0)
+        // OCR (Apache 2.0) — OCR venv(requirements-ocr.txt). PaddleOCR 저장소 requirements 의 것까지:
+        // albumentations(MIT) · opencv-contrib-python(Apache 2.0, pip 빌드는 nonfree 모듈 없음) · cython(Apache 2.0)
         "paddlepaddle", "paddlepaddle-gpu", "paddleocr", "paddle2onnx", "rapidfuzz", "lmdb", "imgaug", "shapely", "pyclipper",
+        "albumentations", "opencv-contrib-python", "cython",
         // 검출·세그멘테이션 (Apache 2.0). rfdetr[train] 이 끌고 오는 것까지 함께 연다 —
         // 하나라도 빠지면 워커가 설치를 거부해 세그멘테이션 학습이 시작되지 않는다.
         "rfdetr", "supervision", "peft", "torch-hungarian", "torch_hungarian", "roboflow",

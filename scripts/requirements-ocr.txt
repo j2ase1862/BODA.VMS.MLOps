@@ -1,0 +1,32 @@
+# 워커 OCR venv 패키지 (train_ppocr.py 전용). torch venv(requirements-allowlist.txt)와 따로 둔다 —
+# paddle 과 torch 는 CUDA 런타임·numpy·opencv 를 각자 다른 판으로 끌고 와 한 venv 에서 서로를 깬다.
+# 여기 없는 패키지는 워커가 설치를 거부한다 (PackageAllowlist).
+# 워커는 첫 OCR 작업이 올 때 이 venv 를 만든다. 오프라인 번들은 make-wheel-bundle.ps1 이 같은 wheels 폴더에 함께 받는다.
+#
+# paddle GPU wheel 은 paddle 의 CUDA 12.6 인덱스에서 받는다. CUDA·cuDNN 은 nvidia-* wheel 로 함께 와서 드라이버만 있으면 된다.
+--extra-index-url https://www.paddlepaddle.org.cn/packages/stable/cu126/
+# 이 짝은 고정이다 (2026-12-17 실증): paddle2onnx 2.1.0 은 Windows 에서 paddle 3.1.x 하고만 import 되고
+# (3.2 이상은 common.dll 의 프로시저를 찾지 못한다), 3.3 이 내보낸 모델은 "unsupported operators" 로 변환하지 못한다.
+# paddle 을 올리려면 그 판과 맞는 paddle2onnx 가 나온 뒤 학습·내보내기·변환을 한 venv 에서 다시 확인할 것.
+paddlepaddle-gpu==3.1.1
+paddle2onnx==2.1.0
+# paddle 3.1.1 이 import 할 때 쓰는데 의존성에 적혀 있지 않다 — 없으면 "No module named 'setuptools'"
+setuptools
+onnx>=1.16
+onnxruntime>=1.19
+# PaddleOCR v3.8.0 저장소의 requirements.txt (학습 코드 ppocr/ 가 import 하는 것)
+numpy>=1.26,<3
+pyyaml>=6
+tqdm>=4.66
+pillow>=10
+requests
+packaging
+shapely
+scikit-image
+pyclipper
+lmdb
+rapidfuzz
+opencv-python
+opencv-contrib-python
+cython
+albumentations

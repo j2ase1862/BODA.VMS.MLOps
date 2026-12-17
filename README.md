@@ -492,6 +492,9 @@ dotnet test BODA.VMS.MLOps.slnx
 `ImageProcessorHandleTests` 와 `ArtifactStorageTests` 입니다.
 워커 경로는 `scripts/train_fake.py` 가 stdout 프로토콜만 흉내 내며 정상·오류·무응답·취소·OOM 상황을 만들어 줍니다.
 E2E 테스트는 인메모리 서버에 실제 `JobRunner` 를 붙여 작업 제출부터 Candidate 등록까지 한 번에 확인합니다.
+PP-OCR 은 paddle 환경이 있는 PC 에서만 실제 `train_ppocr.py` 로 한 바퀴 돕니다(`PpOcrWorkerEndToEndTests` —
+`MLOPS_TEST_PPOCR_PYTHON`·`MLOPS_TEST_PPOCR_DATA`, 선택 `MLOPS_TEST_PPOCR_REPO`·`MLOPS_TEST_PPOCR_PRETRAINED`).
+OCR venv 를 고르는지, ONNX 가 PpOcr 로 등록되고 문자 사전이 메타데이터로 실리는지를 봅니다.
 데이터 관리 쪽은 실제로 디코딩되는 PNG 를 만들어 업로드부터 내보내기 zip 까지 돌리고, zip 을 열어 구조를 확인합니다.
 파이썬이 없는 PC 에서는 워커 프로세스 테스트가 조용히 통과합니다.
 사전 라벨링은 좌표 규약(레터박스)·NMS·불확실도를 모델 없이 확인하고, 실제 학습된 검출 모델이 있는 PC 에서는
@@ -521,6 +524,13 @@ SAM 은 마스크에서 폴리곤을 뽑는 순수 부분(좌표 규약·윤곽 
 규약과 근거는 `docs/로컬 계정 로그인 설계 메모.md` 에 있습니다. 2단계(하이브리드 없이 두는 대신
 비밀번호 정책·2단계 인증·로컬 모드의 "로그인 유지")는 필요해질 때 봅니다.
 
+**OCR(PP-OCR) 학습은 워커까지 왔고 라인 쪽이 남았습니다.** 워커가 첫 OCR 작업 때 두 번째 venv(`venv-ocr`, paddle 3.1.1 GPU ·
+paddle2onnx 2.1.0)와 PaddleOCR 소스(v3.8.0)를 준비하고, `train_ppocr.py` 가 학습 → ONNX 변환 → 메타데이터(`model_format=ppocr` ·
+문자 사전) → 라인과 같은 전처리로 검증까지 합니다. 남은 것은 VMS 쪽입니다 — OCRTool 이 `model://` 로 인식 모델을 받고
+문자 사전을 ONNX 메타데이터(`character` · `use_space_char`)에서 읽게 하는 것, 그리고 학습 크롭(글자에 바짝)과
+VMS 검출 크롭(1.6배 넓힘)의 차이입니다. 합성 데이터로 잰 바로는 인식만 86% 인데 검출 → 인식 전체 경로는 70% 였습니다.
+위치가 고정된 S/N 이면 ROI 를 바로 인식하는 모드가 가장 직접적입니다.
+
 **보존 정책.** 오래된 것을 **자동으로** 지우는 규칙이 없습니다. 사람이 지우는 길은 화면까지 열려 있고
 (위 "지우기"), 품질 지표로 "흐린 것부터 골라 보고 지우는" 것도 됩니다. 넣지 않은 것은 나이나 용량
 임계치로 사람 없이 도는 삭제입니다 — 되돌릴 수 없고, 무엇을 얼마나 오래 두는지는 운영이 정할 일입니다.
@@ -528,9 +538,8 @@ SAM 은 마스크에서 폴리곤을 뽑는 순수 부분(좌표 규약·윤곽 
 **작은 것들.**
 - 데이터셋 내보내기를 매니페스트 기반으로 바꿔 바뀐 파일만 받기
   (지금도 Range 요청과 ETag 를 지원해 이어받기는 됩니다. 수십 GB 에서 zip 을 통째로 다시 만드는 것이 문제입니다.)
-- OCR venv 분리 검토
-- `train_ppocr.py` 의 학습 곡선. 다른 학습 스크립트는 모두 `metrics.json`·`curves.png` 를 남기는데
-  이것만 없어 OCR 작업에는 곡선 그림이 붙지 않습니다.
+- `train_ppocr.py` 의 학습 곡선 그림. `metrics.json`(최고 검증 정확도 · ONNX 검증 줄 정확도 · 글자 오류율)은 남기지만
+  다른 스크립트처럼 `curves.png` 를 그리지 않아 OCR 작업에는 곡선 그림이 붙지 않습니다.
 
 ### 닫힌 것 (예전 목록에서 옮김)
 
@@ -547,6 +556,10 @@ SAM 은 마스크에서 폴리곤을 뽑는 순수 부분(좌표 규약·윤곽 
 - **사전학습 자산 없는 작업.** 워커는 `HF_HUB_OFFLINE=1` 이라 미러 없이는 허깅페이스에 가려다 실패하는데,
   이제 서버가 작업을 만들 때 막습니다. 미러가 꼭 있어야 하는 스크립트(D-FINE·RF-DETR 세그·이상탐지)에 `pretrainedRef` 가 없으면
   `PretrainedRequired` 로 거부합니다 (`TrainingScriptExtensions.PretrainedRequirement`·`TrainingJobService`).
+- **OCR venv 분리.** OCR 학습은 그동안 워커에서 돌 수 없었습니다 — 허용 목록에 paddle 이 없었고, 스크립트가 실행 중에
+  `git clone` 을 했고, 낡은 paddle 포맷으로 내보내려다 paddle 3.x 에서 죽었습니다. 이제 워커가 스크립트마다
+  venv 를 고르고(`TrainingScriptExtensions.PythonEnv`), OCR venv 는 첫 OCR 작업 때 만듭니다. 준비가 실패하면
+  그 작업만 실패하고 워커는 다른 학습을 계속 받습니다. 미리 확인하려면 `BODA.VMS.MLOps.TrainWorker diag --ocr`.
 
 ### 문서와 다르게 간 것 (빠뜨린 것이 아닙니다)
 

@@ -19,6 +19,17 @@ public class OnnxInspectorTests
         outputs[0].Dims.Should().Equal(1, 6, 8);
     }
 
+    /// <summary>PP-OCR 은 클래스 대신 글자 사전을 갖는다 — 'names' 경고 대신 사전이 있는지를 본다</summary>
+    [Fact]
+    public void Inspect_ppocr_reads_format_and_does_not_ask_for_names()
+    {
+        using var m = new OnnxStubs.TempOnnx(OnnxStubs.PpOcrRecStub, "ppocr");
+        var r = OnnxModelInspector.Inspect(m.Path);
+        r.Format.Should().Be(ModelFormat.PpOcr);
+        r.Metadata["character"].Should().Be("[\"A\", \"B\", \"1\"]");
+        r.Warnings.Should().BeEmpty();
+    }
+
     [Fact]
     public void Inspect_dfine_with_metadata()
     {
