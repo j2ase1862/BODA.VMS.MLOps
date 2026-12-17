@@ -60,6 +60,8 @@ public sealed class MlopsApi(HttpClient http)
     public Task<EvaluationDto> CreateEvaluationAsync(Guid versionId, CreateEvaluationRequest req) =>
         PostAsync<CreateEvaluationRequest, EvaluationDto>($"/api/model-versions/{versionId}/evaluations", req);
     public Task<EvaluationDetailDto> EvaluationAsync(Guid id) => GetAsync<EvaluationDetailDto>($"/api/evaluations/{id}");
+    public Task<EvaluationComparisonDto> EvaluationComparisonAsync(Guid id) => GetAsync<EvaluationComparisonDto>($"/api/evaluations/{id}/comparison");
+    public Task<EvaluationSummaryDto> EvaluationSummaryAsync(Guid versionId) => GetAsync<EvaluationSummaryDto>($"/api/model-versions/{versionId}/evaluation-summary");
     public Task DeleteEvaluationAsync(Guid id) => SendAsync(new HttpRequestMessage(HttpMethod.Delete, $"/api/evaluations/{id}"));
     public Task<ModelVersionDto> PromoteAsync(Guid versionId, PromoteRequest req) => PostAsync<PromoteRequest, ModelVersionDto>($"/api/model-versions/{versionId}/promote", req);
     /// <summary>라인 배포 이력 — 어느 라인이 어느 버전을 언제 받아 갔는지 (Engineer 이상).</summary>

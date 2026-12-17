@@ -385,6 +385,71 @@ else
             }
         </MudPaper>
 
+        @if (_comparison is { BaselineVersionNumber: { } productionNumber } comparison)
+        {
+            @* 점수 두 개만 나란히 두면 "97% → 98%" 로 끝난다. 라인에서 문제가 되는 것은 어제까지 맞히던 것을 오늘부터 틀리는 쪽이다. *@
+            <MudPaper Class="pa-4 mb-3" Elevation="1">
+                <MudText Typo="Typo.subtitle1" Class="mb-1">운영 v@(productionNumber) 과 견주기</MudText>
+                @if (comparison.BaselineRun is not { } baselineRun)
+                {
+                    <MudText Typo="Typo.body2" Class="mud-text-secondary">
+                        운영 버전을 이 데이터셋 버전(@run.DatasetVersionName · @Display.SplitText(run.Split))으로 평가한 적이 없습니다.
+                        같은 사진으로 채점해야 견줄 수 있습니다.
+                    </MudText>
+                    <MudButton Variant="Variant.Outlined" Size="Size.Small" Class="mt-2" StartIcon="@Icons.Material.Filled.FactCheck"
+                               Disabled="@_starting" OnClick="@(() => EvaluateBaselineAsync(comparison.BaselineVersionId!.Value, run))">
+                        운영 v@(productionNumber) 도 같은 사진으로 평가
+                    </MudButton>
+                    @if (_baselineQueued)
+                    {
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mt-1">
+                            대기열에 올렸습니다. 끝나면 [보기] 를 다시 눌러 주세요 — 진행은 운영 버전의 [평가] 화면에서 볼 수 있습니다.
+                        </MudText>
+                    }
+                }
+                else
+                {
+                    <MudSimpleTable Dense="true" Style="max-width:900px">
+                        <tbody>
+                            <tr><td>이 버전 (v@(run.ModelVersionNumber))</td><td>@run.Headline</td></tr>
+                            <tr><td>운영 (v@(productionNumber))</td><td>@baselineRun.Headline</td></tr>
+                            <tr>
+                                <td>운영은 맞혔는데 이 버전이 틀린 것</td>
+                                <td style="@(comparison.Regressed > 0 ? "color:var(--mud-palette-error); font-weight:600" : "")">@(comparison.Regressed)개</td>
+                            </tr>
+                            <tr><td>운영이 틀렸는데 이 버전이 맞힌 것</td><td>@(comparison.Fixed)개</td></tr>
+                            <tr><td>둘 다 틀린 것</td><td>@(comparison.BothWrong)개 <span class="mud-text-secondary">/ 견준 것 @(comparison.Compared)개</span></td></tr>
+                        </tbody>
+                    </MudSimpleTable>
+                    <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mt-1">
+                        같은 사진을 두 버전이 각각 어떻게 했는지 하나하나 짝지어 센 것입니다 (@(detection ? "사진 한 장에 놓침도 헛검출도 없어야 맞은 것" : ocr ? "글자 줄 하나가 한 단위" : "사진 한 장이 한 단위")).
+                        점수가 올라도 "운영은 맞혔는데 이 버전이 틀린 것" 이 있으면, 바꾸는 순간 라인에서 새로 생기는 문제입니다 — 아래 사진을 보고 받아들일 수 있는지 정하세요.
+                        각 버전의 대표 문턱에서 낸 판정입니다.
+                    </MudText>
+                    @if (comparison.RegressedItems.Count > 0)
+                    {
+                        <MudGrid Spacing="2" Class="mt-1">
+                            @foreach (var item in comparison.RegressedItems)
+                            {
+                                <MudItem xs="12" sm="6" md="4" lg="3">
+                                    <MudPaper Elevation="1" Class="pa-2">
+                                        <img src="@EvaluationView.ThumbUrl(item.ImageId)" alt="" loading="lazy" style="width:100%; display:block; cursor:pointer"
+                                             @onclick="@(() => _compared = item)" />
+                                        <MudText Typo="Typo.caption" Class="d-block mt-1" Style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap">이 버전: @item.Candidate</MudText>
+                                        <MudText Typo="Typo.caption" Class="d-block mud-text-secondary" Style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap">운영: @item.Baseline</MudText>
+                                    </MudPaper>
+                                </MudItem>
+                            }
+                        </MudGrid>
+                        @if (comparison.Regressed > comparison.RegressedItems.Count)
+                        {
+                            <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mt-1">앞의 @(comparison.RegressedItems.Count)개만 보입니다.</MudText>
+                        }
+                    }
+                }
+            </MudPaper>
+        }
+
         @if (detection && _detection is { } shots)
         {
             var problems = shots.Images.Select((r, i) => (Result: r, Image: result.Images![i]))
@@ -512,6 +577,19 @@ else
     }
 }
 
+<MudDialog Visible="@(_compared is not null)" VisibleChanged="@(v => { if (!v) _compared = null; })"
+           Options="new DialogOptions { MaxWidth = MaxWidth.Large, FullWidth = true, CloseButton = true }">
+    <TitleContent><MudText Typo="Typo.h6">운영은 맞혔는데 이 버전이 틀린 것</MudText></TitleContent>
+    <DialogContent>
+        @if (_compared is { } compared)
+        {
+            <img src="@EvaluationView.ViewUrl(compared.ImageId)" alt="" style="max-width:100%; max-height:66vh; display:block" />
+            <MudText Typo="Typo.body2" Class="mt-2">이 버전: @compared.Candidate</MudText>
+            <MudText Typo="Typo.body2" Class="mud-text-secondary">운영: @compared.Baseline</MudText>
+        }
+    </DialogContent>
+</MudDialog>
+
 <MudDialog Visible="@(_shot is not null)" VisibleChanged="@(v => { if (!v) _shot = null; })"
            Options="new DialogOptions { MaxWidth = MaxWidth.Large, FullWidth = true, CloseButton = true }">
     <TitleContent><MudText Typo="Typo.h6">@(_shot is { } s ? EvaluationView.DetectionCaption(s.Result) : "")</MudText></TitleContent>
@@ -559,6 +637,9 @@ else
     private List<EvaluationDto> _runs = [];
     private EvaluationDetailDto? _open;
     private EvaluationItemDto? _item;
+    private EvaluationComparisonDto? _comparison;
+    private EvaluationComparedItemDto? _compared;
+    private bool _baselineQueued;
 
     // 검출 — 서버가 남긴 상자를 화면의 문턱으로 다시 센다
     private List<BODA.VMS.MLOps.Core.Evaluation.EvalImage> _evalImages = [];
@@ -639,6 +720,10 @@ else
         {
             _open = await Api.EvaluationAsync(runId);
             _showCorrect = false;
+            _baselineQueued = false;
+            // 운영 버전과의 차이는 덤이다 — 못 읽어도 이 평가의 결과는 그대로 보여 준다
+            try { _comparison = await Api.EvaluationComparisonAsync(runId); }
+            catch (MlopsApiException) { _comparison = null; }
             _shot = null;
             _detection = null;
             _anomaly = null;
@@ -672,6 +757,19 @@ else
             await RefreshAsync();
         }
         catch (MlopsApiException ex) { Snackbar.Add(ex.Describe(), Severity.Error); }
+    }
+
+    /// <summary>운영 버전을 같은 판 · 같은 분할로 평가하도록 대기열에 올린다 — 사람이 누를 때만</summary>
+    private async Task EvaluateBaselineAsync(Guid baselineVersionId, EvaluationDto run)
+    {
+        _starting = true;
+        try
+        {
+            await Api.CreateEvaluationAsync(baselineVersionId, new CreateEvaluationRequest(run.DatasetVersionId, run.Split));
+            _baselineQueued = true;
+        }
+        catch (MlopsApiException ex) { Snackbar.Add(ex.Describe(), Severity.Error); }
+        finally { _starting = false; }
     }
 
     private void SetThreshold(double value)

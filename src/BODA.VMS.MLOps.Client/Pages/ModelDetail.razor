@@ -350,6 +350,14 @@ else
                 다른 버전으로 바꾸려는 것이면 그 버전을 운영으로 올리세요 — 이 버전은 자동으로 스테이징으로 내려갑니다.
             </MudAlert>
         }
+        @* 라인으로 나가는 쪽(스테이징 · 운영)으로 올릴 때, 이 버전을 시험 사진으로 평가한 적이 있는지와 그 결과를 한 줄로.
+           승격을 막지 않는다 — 알려 주기만 한다. 라인에 내보낼지는 사람이 정한다. *@
+        @if (_targetStage.IsDeployable() && _promotionNote is { } note)
+        {
+            <MudAlert Severity="@(note.Warn ? Severity.Warning : Severity.Success)" Dense="true" Class="mb-3">
+                <strong>평가</strong> — @note.Text
+            </MudAlert>
+        }
         <MudSelect T="ModelStage" @bind-Value="_targetStage" Label="변경할 스테이지">
             @foreach (var s in Enum.GetValues<ModelStage>())
             {
@@ -417,6 +425,7 @@ else
     private string _newName = "";
     private string? _renameError;
     private ModelVersionDto? _promoting;
+    private (bool Warn, string Text)? _promotionNote;
     private ModelStage _targetStage = ModelStage.Staging;
     private string _promoteReason = "";
     private string? _promoteError;
@@ -615,9 +624,10 @@ else
         finally { _busy = false; }
     }
 
-    private void OpenPromote(ModelVersionDto version)
+    private async Task OpenPromote(ModelVersionDto version)
     {
         _promoting = version;
+        _promotionNote = null;
         _targetStage = version.Stage switch
         {
             ModelStage.Candidate => ModelStage.Staging,
@@ -628,6 +638,15 @@ else
         _confirmLicense = false;
         _promoteError = null;
         _promoteOpen = true;
+
+        // 평가 한 줄은 창을 먼저 띄운 뒤에 채운다 — 못 읽어도 승격은 할 수 있어야 한다
+        if (_model is null || !EvaluationSupport.Supports(_model.TaskType, version.Format)) return;
+        try
+        {
+            var summary = await Api.EvaluationSummaryAsync(version.Id);
+            if (_promoting?.Id == version.Id) _promotionNote = EvaluationView.PromotionNote(summary);
+        }
+        catch (MlopsApiException) { /* 평가 한 줄 없이 연다 */ }
     }
 
     private async Task PromoteAsync()
