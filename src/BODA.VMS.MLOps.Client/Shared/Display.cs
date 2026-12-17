@@ -188,6 +188,21 @@ public static class Display
         return string.Join(" · ", parts);
     }
 
+    /// <summary>
+    /// 사전 라벨링이 그 유형에서 무엇을 채우고 무엇을 비워 두는지. 검출은 상자 그대로라 덧붙일 말이 없다 (null).
+    /// 규칙은 서버의 PrelabelRules 다 — 여기는 그것을 사람 말로 옮긴 것이다.
+    /// </summary>
+    public static string? PrelabelNote(TaskType task) => task switch
+    {
+        TaskType.Classification => "분류: 모델의 1위 클래스를 붙입니다. 신뢰도가 문턱에 못 미치는 사진은 비워 둡니다.",
+        TaskType.Anomaly => "이상탐지: 모델이 정상으로 본 사진에만 정상 클래스를 붙입니다. 이상으로 본 사진은 어떤 불량인지 모델이 모르므로 비워 둡니다 " +
+                            "(불량 클래스가 하나뿐이면 그것을 붙입니다). 정상이라고 붙은 사진도 문턱에 가까운 것은 큐의 앞에 옵니다 — 놓친 불량이 섞여 있을 수 있는 자리이니 꼭 눈으로 보세요.",
+        TaskType.Ocr => "OCR: 사진 전체를 한 줄로 읽어 사진 전체 상자에 붙입니다. 글자 영역만 남게 ROI 로 잘라 둔 사진에 맞습니다 — " +
+                        "글자가 화면 한구석에 있는 사진은 못 읽거나 신뢰도가 낮아 비워 둡니다.",
+        TaskType.Segmentation => "분할: 인스턴스마다 마스크의 바깥 윤곽을 폴리곤으로 붙입니다. 마스크가 여러 조각이면 가장 큰 조각 하나입니다.",
+        _ => null,
+    };
+
     public static string SplitText(DatasetSplit split) => split switch
     {
         DatasetSplit.Train => "학습",

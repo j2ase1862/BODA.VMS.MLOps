@@ -47,11 +47,11 @@ else
                            OnClick="@(() => _uploadOpen = true)">사진 올리기</MudButton>
             </AuthorizeView>
             <AuthorizeView Roles="Engineer,Admin" Context="eng">
+                @* 사전 라벨링은 유형마다 초안의 뜻이 다르다 (창이 설명한다). 쓸 수 있는 모델이 없으면 창이 그렇게 말한다. *@
+                <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.AutoFixHigh"
+                           OnClick="OpenPrelabelAsync">모델로 미리 채우기</MudButton>
                 @if (_dataset.TaskType == TaskType.Detection)
                 {
-                    @* 사전 라벨링은 검출만 지원한다(서버도 다른 유형은 거절) — 누를 수 없는 일을 버튼으로 두지 않는다 (ML-16) *@
-                    <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.AutoFixHigh"
-                               OnClick="OpenPrelabelAsync">모델로 미리 채우기</MudButton>
                     @* 수집 사진 중 모델이 헷갈린 것을 골라 담는다 (§5.5 4번) *@
                     <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.ManageSearch"
                                Href="@($"/datasets/{Id}/active-learning")">새 사진 훑기</MudButton>
@@ -260,14 +260,19 @@ else
             고른 모델을 미라벨 이미지에 돌려 초기 라벨을 붙이고, 얼마나 애매한지 기록합니다.
             애매한 이미지가 라벨링 큐에 먼저 나옵니다. 사람이 이미 손댄 이미지는 건드리지 않습니다.
         </MudText>
+        @if (_dataset is not null && Display.PrelabelNote(_dataset.TaskType) is { } prelabelNote)
+        {
+            @* 유형마다 무엇이 채워지고 무엇이 비는지 — 모르고 돌리면 "왜 안 붙었지" 가 된다 *@
+            <MudAlert Severity="Severity.Info" Dense="true" Class="mb-3">@prelabelNote</MudAlert>
+        }
 
         @if (_prelabelResult is null)
         {
             @if (_versionOptions.Count == 0)
             {
                 <MudAlert Severity="Severity.Info">
-                    이 데이터셋과 클래스가 하나라도 겹치는 검출 모델 버전이 없습니다.
-                    먼저 모델을 등록하거나 학습을 돌려 후보를 만드세요.
+                    이 데이터셋에 쓸 수 있는 @Display.TaskTypeText(_dataset?.TaskType ?? TaskType.Detection) 모델 버전이 없습니다
+                    (작업 유형이 같고 클래스가 하나라도 겹쳐야 합니다). 먼저 모델을 등록하거나 학습을 돌려 후보를 만드세요.
                 </MudAlert>
             }
             else
@@ -280,13 +285,16 @@ else
                     }
                 </MudSelect>
 
-                <MudSlider T="double" Value="_prelabelConfidence" ValueChanged="@(v => _prelabelConfidence = v)"
-                           Min="0.05" Max="0.9" Step="0.05" Class="mt-4">
-                    신뢰도 @_prelabelConfidence.ToString("0.00") 이상만 라벨로 붙이기
-                </MudSlider>
-                <MudText Typo="Typo.caption" Class="mud-text-secondary">
-                    낮추면 더 많이 붙지만 사람이 지울 것도 늘어납니다.
-                </MudText>
+                @if (_dataset?.TaskType != TaskType.Anomaly)
+                {
+                    <MudSlider T="double" Value="_prelabelConfidence" ValueChanged="@(v => _prelabelConfidence = v)"
+                               Min="0.05" Max="0.9" Step="0.05" Class="mt-4">
+                        신뢰도 @_prelabelConfidence.ToString("0.00") 이상만 라벨로 붙이기
+                    </MudSlider>
+                    <MudText Typo="Typo.caption" Class="mud-text-secondary">
+                        낮추면 더 많이 붙지만 사람이 지울 것도 늘어납니다.
+                    </MudText>
+                }
 
                 <MudNumericField T="int" @bind-Value="_prelabelMax" Label="한 번에 볼 장 수" Min="1" Max="500"
                                  Class="mt-3" HelperText="남으면 다시 눌러 이어서 하면 됩니다" />
@@ -690,13 +698,21 @@ else
             {
                 foreach (var version in await Api.VersionsAsync(model.Id))
                 {
-                    if (version.Format is not (ModelFormat.Yolo or ModelFormat.DFine)) continue;
-                    if (!version.Classes.Any(classes.Contains)) continue;
+                    if (!ModelTrySupport.SupportsPrelabel(_dataset.TaskType, version.Format)) continue;
+                    // OCR 은 클래스가 뜻이 없다 — 읽은 글자가 곧 라벨이다
+                    if (_dataset.TaskType != TaskType.Ocr && !version.Classes.Any(classes.Contains)) continue;
                     _versionOptions.Add(new VersionOption(version.Id,
                         $"{model.Name} v{version.Number} · {Display.StageText(version.Stage)}"));
                 }
             }
             _prelabelVersionId = _versionOptions.FirstOrDefault()?.Id ?? Guid.Empty;
+            // 라인 검사 도구의 기본 문턱에서 시작한다 (검출 0.25 · 분류 · 분할 0.5 · OCR 0.4)
+            _prelabelConfidence = _dataset.TaskType switch
+            {
+                TaskType.Classification or TaskType.Segmentation => 0.5,
+                TaskType.Ocr => 0.4,
+                _ => 0.25,
+            };
         }
         catch (MlopsApiException ex) { _prelabelError = ex.Describe(); }
     }
