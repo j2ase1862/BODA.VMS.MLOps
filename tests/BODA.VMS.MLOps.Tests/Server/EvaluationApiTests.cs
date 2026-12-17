@@ -6,6 +6,7 @@ using BODA.VMS.MLOps.Contracts.Models;
 using BODA.VMS.MLOps.Core.Domain;
 using BODA.VMS.MLOps.Tests.TestAssets;
 using FluentAssertions;
+using Microsoft.Extensions.DependencyInjection;
 using static BODA.VMS.MLOps.Tests.Server.MlopsApiFactory;
 
 namespace BODA.VMS.MLOps.Tests.Server;
@@ -247,6 +248,45 @@ public class EvaluationApiTests : IClassFixture<MlopsApiFactory>
     }
 
     [Fact]
+    public async Task 분할은_윤곽을_감싼_상자로_짝을_짓고_마스크_겹침을_따로_낸다()
+    {
+        // 스텁: good 0.95 (상자 = 가운데 절반, 마스크 = 가운데) · defect 0.5 (왼쪽 위) · 배경만 높은 질의 하나 (물체가 아니다)
+        var eng = await _f.EngineerAsync();
+        string[] classes = ["good", "defect"];
+        var version = await VersionAsync(eng, OnnxStubs.RfdetrSegStub, TaskType.Segmentation, classes);
+        version.Format.Should().Be(ModelFormat.RfdetrSeg);
+        var dataset = await DatasetAsync(eng, TaskType.Segmentation, classes);
+        var ids = await ModelTryTests.UploadImagesAsync(eng, 1, seed: 9990);
+        await eng.PostAsJsonAsync($"/api/datasets/{dataset.Id}/images", new AddImagesRequest(ids, DatasetSplit.Test), Json);
+        // 사람이 그린 윤곽: 가운데 절반을 덮는 네모 (good). defect 는 그리지 않았다 — 모델이 내면 헛검출이다
+        await LabelAsync(eng, dataset.Id, ids[0], new AnnotationDto(AnnotationShape.Polygon, "good",
+            Points: [[0.25, 0.25], [0.75, 0.25], [0.75, 0.75], [0.25, 0.75]]));
+        var frozen = await SnapshotAsync(eng, dataset.Id);
+
+        var detail = await EvaluateAsync(eng, version.Id, frozen.Id);
+
+        detail.Run.State.Should().Be(EvaluationState.Succeeded, detail.Run.Error);
+        var m = detail.Run.Metrics;
+        (m["confidence"], m["objects"], m["missed"], m["false"]).Should().Be((0.5, 1d, 0d, 1d), "defect 0.5 는 문턱(0.5)과 같아 인스턴스다");
+        m["meanIou"].Should().BeApproximately(1, 1e-3);
+        m["meanMaskIou"].Should().BeInRange(0.2, 1, "마스크는 상자보다 작다 — 상자가 맞아도 겹침은 1 이 아니다");
+        detail.Run.Headline.Should().Contain("마스크 겹침");
+
+        var image = detail.Result!.Images!.Single();
+        detail.Result.NmsIou.Should().BeNull("RF-DETR 은 런타임도 겹친 것을 거르지 않는다");
+        image.Truth.Should().ContainSingle().Which.Should().Match<EvaluationBoxDto>(b => b.ClassName == "good" && b.X == 0.25 && b.W == 0.5);
+        image.Found.Select(b => b.ClassName).Should().Equal("good", "defect");
+        image.Found[0].MaskIou.Should().Be(Math.Round(m["meanMaskIou"], 4));
+        image.Found[1].MaskIou.Should().BeNull("짝이 없는 인스턴스는 견줄 윤곽이 없다");
+
+        // 화면의 식으로 문턱을 올려 다시 세면 defect 가 빠진다
+        var raised = BODA.VMS.MLOps.Core.Evaluation.DetectionMetrics.Build(classes,
+            BODA.VMS.MLOps.Client.Shared.EvaluationView.ToEvalImages(detail.Result), 0.6);
+        (raised.Missed, raised.False).Should().Be((0, 0));
+        BODA.VMS.MLOps.Client.Shared.EvaluationView.MeanMaskIou(detail.Result, raised).Should().Be(image.Found[0].MaskIou);
+    }
+
+    [Fact]
     public async Task 채점할_수_없는_요청은_이유를_말하며_거절한다()
     {
         var eng = await _f.EngineerAsync();
@@ -279,8 +319,19 @@ public class EvaluationApiTests : IClassFixture<MlopsApiFactory>
         // 밖에서 올린 판 — 사진별 정답이 서버에 없다
         var uploaded = await UploadDatasetAsync(eng, $"ev-up-{Guid.NewGuid():N}"[..14], TaskType.Classification, "imagefolder");
         (await RefusedAsync(version.Id, new CreateEvaluationRequest(uploaded.Id))).Should().Contain("밖에서 올린");
-        // 아직 채점을 지원하지 않는 유형 (분할) — 그럴듯한 숫자를 내느니 거절한다
-        var unsupported = await VersionAsync(eng, OnnxStubs.RfdetrSegStub, TaskType.Segmentation, ["good", "defect"]);
+        // 아직 채점을 확인하지 않은 규약 (YOLO 분할) — 그럴듯한 숫자를 내느니 거절한다. 거절은 모델 파일을 열기 전에
+        var segModel = await CreateModelAsync(eng, $"ev-yseg-{Guid.NewGuid():N}"[..14], TaskType.Segmentation, ["a", "b"]);
+        var unsupported = new { Id = Guid.NewGuid() };
+        using (var scope = _f.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<BODA.VMS.MLOps.Server.Data.MlopsDbContext>();
+            db.ModelVersions.Add(new BODA.VMS.MLOps.Server.Data.Entities.ModelVersion
+            {
+                Id = unsupported.Id, ModelId = segModel.Id, Number = 1, Sha256 = new string('e', 64), ArtifactKey = "models/none.onnx",
+                Format = ModelFormat.YoloSeg, ClassesJson = """["a","b"]""", CreatedBy = "test", CreatedAt = DateTime.UtcNow,
+            });
+            await db.SaveChangesAsync();
+        }
         (await RefusedAsync(unsupported.Id, new CreateEvaluationRequest(noTest.Id))).Should().Contain("아직 평가할 수 없습니다");
         // 없는 것
         await RefusedAsync(Guid.NewGuid(), new CreateEvaluationRequest(noTest.Id), HttpStatusCode.NotFound);

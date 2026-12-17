@@ -169,12 +169,24 @@ else
                                 <tr><td>놓친 것이 있는 사진</td><td>@(det.ImagesWithMiss)장 / @(det.Images.Count)장</td></tr>
                                 <tr><td>헛검출이 있는 사진</td><td>@(det.ImagesWithFalse)장 / @(det.Images.Count)장</td></tr>
                                 <tr><td>mAP50</td><td>@(det.MeanAveragePrecision?.ToString("0.000") ?? "—") <span class="mud-text-secondary">— 문턱과 무관, 모델끼리 견줄 때</span></td></tr>
+                                @if (EvaluationView.MeanMaskIou(result, det) is { } maskOverlap)
+                                {
+                                    <tr><td>마스크 겹침 (IoU)</td><td>@maskOverlap.ToString("0.000") <span class="mud-text-secondary">— 맞은 것들의 마스크가 사람이 그린 윤곽과 겹친 정도의 평균</span></td></tr>
+                                }
                             </tbody>
                         </MudSimpleTable>
                         <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mt-1">
                             문턱을 라인 검사 도구의 Confidence Threshold 에 넣을 값으로 맞춰 보세요 — 내리면 놓침이 줄고 헛검출이 늘어납니다.
                             정답과 같은 클래스이고 절반 넘게 겹쳐야(IoU 0.5) 맞은 것으로 셉니다. 클래스가 틀리면 자리가 맞아도 놓침 하나 · 헛검출 하나입니다.
-                            겹친 상자는 도구 기본값(IoU @((result.NmsIou ?? 0.45).ToString("0.00")))으로 걸렀습니다.
+                            @if (result.NmsIou is { } nms)
+                            {
+                                <span>겹친 상자는 도구 기본값(IoU @nms.ToString("0.00"))으로 걸렀습니다.</span>
+                            }
+                            else
+                            {
+                                <span>분할은 윤곽을 감싼 상자로 짝을 짓고, 마스크가 윤곽과 겹친 정도는 따로 냅니다 — 상자가 맞아도 마스크가 물체를 덜 덮을 수 있습니다.
+                                    RF-DETR 은 라인에서도 겹친 것을 거르지 않습니다.</span>
+                            }
                         </MudText>
                     </MudItem>
                     <MudItem xs="12" md="7">

@@ -40,10 +40,11 @@ public sealed record EvaluationItemDto(
     double? X = null, double? Y = null, double? W = null, double? H = null);
 
 /// <summary>상자 하나 (0~1 정규화). 정답 상자는 <paramref name="Score"/> 가 null.</summary>
-public sealed record EvaluationBoxDto(string ClassName, double X, double Y, double W, double H, double? Score = null);
+/// <param name="MaskIou">분할: 이 인스턴스의 마스크가 짝이 된 정답 윤곽과 겹친 정도 (0~1). 짝이 없으면 null</param>
+public sealed record EvaluationBoxDto(string ClassName, double X, double Y, double W, double H, double? Score = null, double? MaskIou = null);
 
 /// <summary>
-/// 검출 — 사진 한 장의 정답 상자와 모델이 낸 상자. 모델 상자는 바닥 점수까지 담는다:
+/// 검출 · 분할 — 사진 한 장의 정답 상자(분할은 윤곽을 감싼 상자)와 모델이 낸 상자. 모델 상자는 바닥 점수까지 담는다:
 /// 놓침 · 헛검출은 신뢰도 문턱에 따라 달라지므로 화면이 문턱을 움직여 가며 같은 식(<c>DetectionMetrics</c>)으로 다시 센다.
 /// </summary>
 public sealed record EvaluationImageDto(Guid ImageId, IReadOnlyList<EvaluationBoxDto> Truth, IReadOnlyList<EvaluationBoxDto> Found);
@@ -54,7 +55,7 @@ public sealed record EvaluationImageDto(Guid ImageId, IReadOnlyList<EvaluationBo
 /// <param name="Images">검출: 사진마다의 정답 · 모델 상자</param>
 /// <param name="Confidence">검출: 대표 숫자를 낸 신뢰도 문턱 (라인 검사 도구의 기본값)</param>
 /// <param name="ScoreFloor">검출: 모델 상자를 담은 바닥 점수 — 화면의 문턱은 이보다 내려가지 못한다</param>
-/// <param name="NmsIou">검출: 겹친 상자를 거른 문턱 (라인 검사 도구의 기본값)</param>
+/// <param name="NmsIou">검출: 겹친 상자를 거른 문턱 (라인 검사 도구의 기본값). RF-DETR 분할은 런타임도 거르지 않아 null</param>
 /// <param name="Threshold">이상탐지: 대표 숫자를 낸 문턱 — 모델에 새긴 값(없으면 0.5). 점수가 이 값 이상이면 이상</param>
 public sealed record EvaluationResultDto(
     IReadOnlyList<EvaluationItemDto> Items,
@@ -77,6 +78,8 @@ public static class EvaluationSupport
         TaskType.Ocr => format == ModelFormat.PpOcr,
         TaskType.Detection => format is ModelFormat.Yolo or ModelFormat.DFine,
         TaskType.Anomaly => format == ModelFormat.Anomaly,
+        // YOLO 분할은 결과 처리를 확인할 실제 모델이 없어 돌려 보기와 같이 닫아 둔다
+        TaskType.Segmentation => format == ModelFormat.RfdetrSeg,
         _ => false,
     };
 }

@@ -111,8 +111,17 @@ public static class EvaluationView
     {
         BoxKind.Missed => $"놓침: {b.ClassName}",
         BoxKind.False => $"헛검출: {b.ClassName} {b.Score:0.00}",
-        _ => $"{b.ClassName} {b.Score:0.00}",
+        _ => b.MaskIou is { } overlap ? $"{b.ClassName} {b.Score:0.00} · 마스크 {overlap:0.00}" : $"{b.ClassName} {b.Score:0.00}",
     };
+
+    /// <summary>분할 — 지금 문턱에서 짝이 된 인스턴스들의 마스크 겹침 평균. 마스크가 없는 결과(검출)면 null.</summary>
+    public static double? MeanMaskIou(EvaluationResultDto result, DetectionReport report)
+    {
+        var overlaps = (result.Images ?? []).Zip(report.Images)
+            .SelectMany(p => p.First.Found.Where((_, f) => f < p.Second.FoundMatched.Length && p.Second.FoundMatched[f] == true))
+            .Select(b => b.MaskIou).OfType<double>().ToList();
+        return overlaps.Count > 0 ? overlaps.Average() : null;
+    }
 
     // ───────────── 이상탐지 ─────────────
 
