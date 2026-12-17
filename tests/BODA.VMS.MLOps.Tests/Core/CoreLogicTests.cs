@@ -44,11 +44,10 @@ public class ModelReferenceTests
 
     [Theory]
     [InlineData("staging")]
-    [InlineData("candidate")]
     [InlineData("STAGING")]
     public void Follows_non_production_stages(string tag)
     {
-        // VMS 의 선택 창이 테스트 라인용으로 staging 을, 새 학습 결과 확인용으로 candidate 를 내놓는다.
+        // VMS 의 선택 창이 테스트 라인용으로 staging 을 내놓는다.
         // 서버가 못 읽으면 그 참조는 저장은 되고 라인에서만 깨진다.
         var id = Guid.NewGuid();
 
@@ -73,23 +72,26 @@ public class ModelReferenceTests
     }
 
     [Theory]
+    [InlineData("candidate")]
     [InlineData("retired")]
     [InlineData("archived")]
     public void Rejects_stages_a_recipe_must_not_follow(string tag)
     {
+        // candidate 는 학습이 끝나면 사람 없이 생긴다 — 그것을 따라가는 레시피는 아무도 승격하지 않은 모델을 라인에 싣는다.
         // retired 는 "이제 쓰지 말라" 는 뜻이고, archived 는 아예 없는 단계다.
-        // VMS 쪽 ModelReference 도 같은 셋만 받는다 — 두 파서가 어긋나면 라인에서 드러난다.
         ModelReference.TryParse($"model://{Guid.NewGuid()}@{tag}", out _).Should().BeFalse();
     }
 
     [Fact]
-    public void Followable_stages_match_the_resolve_endpoint()
+    public void Followable_stages_are_exactly_the_stages_a_line_may_receive()
     {
-        // resolve 는 이 이름들을 그대로 stage= 로 받는다
-        ModelReference.FollowableStages.Should().BeEquivalentTo(["production", "staging", "candidate"]);
+        // resolve 는 이 이름들을 그대로 stage= 로 받는다. 따라갈 수 있는 단계와 라인이 받을 수 있는 단계가
+        // 어긋나면, 저장은 되는데 라인에서만 거절되는 참조가 생긴다.
         ModelReference.FollowableStages.Should().OnlyContain(s => s == s.ToLowerInvariant());
-        foreach (var stage in ModelReference.FollowableStages)
-            Enum.TryParse<ModelStage>(stage, ignoreCase: true, out _).Should().BeTrue($"{stage} 는 서버 단계여야 한다");
+        var followable = ModelReference.FollowableStages
+            .Select(s => Enum.Parse<ModelStage>(s, ignoreCase: true)).ToArray();
+        followable.Should().BeEquivalentTo(Enum.GetValues<ModelStage>().Where(s => s.IsDeployable()));
+        followable.Should().BeEquivalentTo([ModelStage.Staging, ModelStage.Production]);
     }
 }
 

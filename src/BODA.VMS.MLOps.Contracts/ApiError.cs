@@ -16,6 +16,12 @@ public static class ErrorCodes
     public const string TooLarge = "TooLarge";
     public const string LicenseRequired = "LicenseRequired";
     public const string InvalidStageTransition = "InvalidStageTransition";
+    /// <summary>
+    /// 라인이 받을 수 없는 단계의 버전이다 (Candidate · Retired). 409 로 나간다.
+    /// 라인 쪽은 이 코드를 "서버에 닿지 못했다" 와 갈라야 한다 — 닿지 못한 것이면 캐시본으로 이어 가지만,
+    /// 이것은 "쓰지 말라" 는 답이라 캐시에 남은 파일로도 이어 가면 안 된다.
+    /// </summary>
+    public const string NotDeployable = "NotDeployable";
     public const string InvalidJobTransition = "InvalidJobTransition";
     public const string InvalidHyperparams = "InvalidHyperparams";
     public const string TaskTypeMismatch = "TaskTypeMismatch";

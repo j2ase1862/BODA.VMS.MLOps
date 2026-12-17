@@ -257,8 +257,8 @@ else
                                     <td>@(string.IsNullOrWhiteSpace(d.LineId) ? d.Actor : d.LineId)</td>
                                     <td>@(d.Asked ?? (d.Number is { } n ? $"v{n}" : "—"))</td>
                                     <td>
-                                        <MudChip T="string" Size="Size.Small" Color="@(d.Action == "Downloaded" ? Color.Success : Color.Default)">
-                                            @(d.Action == "Downloaded" ? "받아 감" : "확인함")
+                                        <MudChip T="string" Size="Size.Small" Color="@DeliveryColor(d.Action)">
+                                            @DeliveryText(d.Action)
                                         </MudChip>
                                     </td>
                                 </tr>
@@ -267,6 +267,7 @@ else
                     </MudSimpleTable>
                     <MudText Typo="Typo.caption" Class="mud-text-secondary">
                         "확인함" 은 라인이 어느 버전인지 물어본 것이고, "받아 감" 은 파일을 실제로 내려받은 것입니다.
+                        "거절됨" 은 달라고 했지만 내주지 않은 것입니다 — 그때 이 버전이 후보이거나 폐기 단계였습니다.
                     </MudText>
                 }
             </AuthorizeView>
@@ -329,6 +330,12 @@ else
             현재 @Display.StageText(_promoting?.Stage ?? ModelStage.Candidate).
             Production 은 모델당 하나뿐이라, 승격하면 이전 운영 버전은 스테이징으로 내려갑니다.
         </MudText>
+        @* 라인으로 나가는 문은 스테이징부터 열린다 — 번호로 고정한 레시피도 같다. 내리는 쪽도 여기서 말해 둔다:
+           후보·폐기로 내리면 그 버전을 쓰던 라인이 다음에 레시피를 열 때부터 모델을 받지 못한다. *@
+        <MudAlert Severity="Severity.Info" Dense="true" Class="mb-3">
+            라인은 <strong>스테이징 · 운영</strong> 버전만 받습니다. 후보는 스테이징으로 올려야 라인에서 돌려 볼 수 있고,
+            후보나 폐기로 내린 버전은 그것을 가리키는 레시피에도 더 내려가지 않습니다.
+        </MudAlert>
         <MudSelect T="ModelStage" @bind-Value="_targetStage" Label="변경할 스테이지">
             @foreach (var s in Enum.GetValues<ModelStage>())
             {
@@ -414,6 +421,20 @@ else
         catch (MlopsApiException ex) { _error = ex.Describe(); }
         finally { _loadingVersions = false; }
     }
+
+    private static string DeliveryText(string action) => action switch
+    {
+        "Downloaded" => "받아 감",
+        "Refused" => "거절됨",
+        _ => "확인함",
+    };
+
+    private static Color DeliveryColor(string action) => action switch
+    {
+        "Downloaded" => Color.Success,
+        "Refused" => Color.Warning,
+        _ => Color.Default,
+    };
 
     private static string MetricText(ModelVersionDto v)
     {

@@ -9,6 +9,20 @@ public enum ModelFormat { Unknown, DFine, Yolo, YoloSeg, Classifier, Anomaly, Pp
 /// <summary>Candidate(등록 직후) → Staging(테스트 라인) → Production(운영) → Retired</summary>
 public enum ModelStage { Candidate, Staging, Production, Retired }
 
+public static class ModelStageExtensions
+{
+    /// <summary>
+    /// 라인이 받아 갈 수 있는 단계인가 — <b>Staging 과 Production 뿐이다.</b>
+    ///
+    /// <para>학습이 끝나면 Candidate 가 사람 없이 생긴다. 라인이 그것을 받을 수 있으면
+    /// (단계를 따라가든 <c>@7</c> 처럼 번호로 고정하든) 아무도 승격하지 않은 모델이 검사에 쓰이고,
+    /// Production 을 Admin 만 올리게 한 권한도 그 길에서는 뜻이 없다. 그래서 라인으로 나가는 문은
+    /// <b>사람이 한 번은 승격한 버전</b>에만 열린다. Staging 이 "라인에서 돌려 봐도 좋다" 는 결정이다.</para>
+    /// <para>Retired 는 "이제 쓰지 말라" 다. 번호로 고정한 레시피에도 내주지 않는다.</para>
+    /// </summary>
+    public static bool IsDeployable(this ModelStage stage) => stage is ModelStage.Staging or ModelStage.Production;
+}
+
 /// <summary>ModelVersion 출처</summary>
 public enum VersionSource { Upload, TrainingJob }
 

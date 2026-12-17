@@ -307,13 +307,17 @@ public sealed class ModelRegistryService(
         return dto;
     }
 
-    /// <summary>라인 PC 의 model:// 참조 해석 — stage=production(기본) 또는 version=N</summary>
     /// <summary>
-    /// 라인 PC 가 model:// 참조를 실제 버전으로 푼다.
+    /// 라인 PC 가 model:// 참조를 실제 버전으로 푼다 — stage=production(기본)·staging 또는 version=N.
+    ///
+    /// <para><b>Staging·Production 버전만 풀린다</b> (<see cref="ModelStageExtensions.IsDeployable"/>).
+    /// 단계를 따라가는 참조뿐 아니라 번호로 고정한 참조(<c>@7</c>)도 그 버전의 지금 단계를 본다 —
+    /// 번호 고정이 단계를 건너뛰는 길이면, 학습이 방금 만든 Candidate 도 아무 승격 없이 라인에 실린다.
+    /// 풀리지 않으면 <see cref="ErrorCodes.NotDeployable"/> 로 이유를 말한다.</para>
     ///
     /// <para><paramref name="caller"/> 를 주면 <b>누가 어느 버전을 언제 물었는지</b> 감사에 남긴다.
     /// 예전에는 라인의 lastSeen 으로만 간접 추정할 수 있어, 사고가 났을 때 "그 라인이 그때 어느 버전을
-    /// 쓰고 있었나" 에 답할 수 없었다.</para>
+    /// 쓰고 있었나" 에 답할 수 없었다. 거절한 것도 남긴다 — "라인이 왜 모델을 못 받나" 의 답이 거기 있다.</para>
     /// </summary>
     public async Task<ResolveResponse> ResolveAsync(Guid modelId, string? stage, int? number, CancellationToken ct, CurrentUser? caller = null)
     {
@@ -324,10 +328,24 @@ public sealed class ModelRegistryService(
         else
         {
             var target = ParseStage(stage ?? ModelReference.ProductionTag);
+            if (!target.IsDeployable())
+            {
+                await RecordRefusalAsync(caller, modelId.ToString(), new { modelId, asked = stage, reason = "stage" }, ct);
+                throw ApiException.Conflict(ErrorCodes.NotDeployable,
+                    $"{StageName(target)} 단계는 라인이 따라갈 수 없습니다. 라인은 스테이징(Staging) · 운영(Production) 버전만 받습니다 — " +
+                    "레시피의 참조를 @staging 또는 @production 으로 바꾸세요.");
+            }
             v = await db.ModelVersions.AsNoTracking().Where(x => x.ModelId == modelId && x.Stage == target)
                 .OrderByDescending(x => x.Number).FirstOrDefaultAsync(ct);
         }
         if (v is null) throw ApiException.NotFound(number is not null ? $"버전 {number}" : $"{stage ?? "production"} 스테이지 버전");
+
+        if (!v.Stage.IsDeployable())
+        {
+            await RecordRefusalAsync(caller, v.Id.ToString(),
+                new { lineId = caller?.LineId, modelId, versionId = v.Id, number = v.Number, stage = v.Stage.ToString(), asked = $"v{v.Number}" }, ct);
+            throw NotDeployable(v);
+        }
 
         if (caller is not null)
         {
@@ -344,12 +362,23 @@ public sealed class ModelRegistryService(
     /// <para><paramref name="recordDelivery"/> 가 true 일 때만 감사에 남긴다. 이 응답은 Range 를 지원해
     /// 한 번 받아 가는 데 요청이 여러 번 올 수 있는데, 그걸 다 남기면 "몇 번 받았나" 가 뜻을 잃는다 —
     /// 호출 측이 <b>처음 조각(또는 통짜 요청)</b>일 때만 true 를 준다.</para>
+    ///
+    /// <para><b>라인 계정에는 Staging·Production 버전만 내준다.</b> 참조를 푸는 문(<see cref="ResolveAsync"/>)만 막으면
+    /// 버전 id 를 아는 라인이 그 문을 건너뛰고 파일을 바로 받을 수 있다. 사람(Engineer 이상)은 화면에서
+    /// 후보 버전도 내려받는다 — 그것은 검사에 쓰이는 길이 아니다.</para>
     /// </summary>
     public async Task<(Stream Stream, ModelVersion Version)> OpenArtifactAsync(Guid versionId, CancellationToken ct,
         CurrentUser? caller = null, bool recordDelivery = false)
     {
         var v = await db.ModelVersions.AsNoTracking().FirstOrDefaultAsync(x => x.Id == versionId, ct)
                 ?? throw ApiException.NotFound("모델 버전");
+        if (caller is { IsLine: true } && !v.Stage.IsDeployable())
+        {
+            if (recordDelivery)
+                await RecordRefusalAsync(caller, v.Id.ToString(),
+                    new { lineId = caller.LineId, modelId = v.ModelId, versionId = v.Id, number = v.Number, stage = v.Stage.ToString(), asked = $"v{v.Number}" }, ct);
+            throw NotDeployable(v);
+        }
         if (!storage.Exists(v.ArtifactKey)) throw ApiException.NotFound("아티팩트 파일");
 
         if (caller is not null && recordDelivery)
@@ -407,6 +436,29 @@ public sealed class ModelRegistryService(
         }
         return list;
     }
+
+    /// <summary>거절한 것도 배포 이력에 남긴다. 호출자를 모르면(내부 호출) 남기지 않는다.</summary>
+    private async Task RecordRefusalAsync(CurrentUser? caller, string entityId, object details, CancellationToken ct)
+    {
+        if (caller is null) return;
+        audit.Record(AuditService.Delivery, "Refused", caller.Name, entityId, details);
+        await db.SaveChangesAsync(ct);
+    }
+
+    private static ApiException NotDeployable(ModelVersion v) => ApiException.Conflict(ErrorCodes.NotDeployable,
+        v.Stage == ModelStage.Retired
+            ? $"v{v.Number} 은(는) 폐기(Retired) 단계라 라인에 내려가지 않습니다. 레시피가 가리키는 버전을 바꾸세요."
+            : $"v{v.Number} 은(는) 아직 후보(Candidate) 단계라 라인에 내려가지 않습니다. " +
+              "모델 상세에서 스테이징(Staging)으로 승격한 뒤 다시 받으세요.");
+
+    /// <summary>오류 문구에 쓰는 단계 이름 — 화면의 말(후보·스테이징·운영·폐기)과 참조에 쓰는 영문을 함께 적는다</summary>
+    private static string StageName(ModelStage stage) => stage switch
+    {
+        ModelStage.Candidate => "후보(Candidate)",
+        ModelStage.Staging => "스테이징(Staging)",
+        ModelStage.Production => "운영(Production)",
+        _ => "폐기(Retired)",
+    };
 
     // ───────────── 규칙 ─────────────
 

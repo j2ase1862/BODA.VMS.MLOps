@@ -60,6 +60,8 @@ public sealed record CurrentUser(string Name, IReadOnlySet<string> RolesSet, Gui
     public bool IsAdmin => RolesSet.Contains(Roles.Admin);
     public bool IsEngineer => IsAdmin || RolesSet.Contains(Roles.Engineer);
     public bool IsWorker => RolesSet.Contains(Roles.Worker);
+    /// <summary>라인 PC 서비스 계정인가 (사람이 아니다 — 받아 간 것은 곧 검사에 쓰인다)</summary>
+    public bool IsLine => RolesSet.Contains(Roles.Line);
 
     public static CurrentUser From(ClaimsPrincipal principal)
     {
